@@ -1,23 +1,149 @@
-# Sets up embedding model and Chroma vector database
+# Sets up the embedding model and the Supabase (Postgres + pgvector) vector store
 import os
 from pathlib import Path
 
-import chromadb
+import numpy as np
+import psycopg
+from dotenv import load_dotenv
+from pgvector.psycopg import register_vector
+from psycopg import sql
+from psycopg.types.json import Jsonb
 from sentence_transformers import SentenceTransformer
 
-# Configuration. Path is anchored to the project root so it doesn't depend on the working directory
+# Anchor paths to project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-CHROMA_PATH = os.environ.get("PAPERPRO_CHROMA_PATH", str(PROJECT_ROOT / "data" / "chroma_db"))
-COLLECTION_NAME = "papers"
-EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+load_dotenv(PROJECT_ROOT / ".env")
 
-# Load model and create Chroma client
+DATABASE_URL = os.environ.get("PAPERPRO_DATABASE_URL")
+TABLE_NAME = os.environ.get("PAPERPRO_TABLE", "chunks")
+EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+EMBEDDING_DIM = 384
+
+# Metadata keys stored in their own columns; everything else goes into the jsonb `metadata` column
+COLUMN_KEYS = ("paper_id", "title", "page", "source", "owner_id")
+
+if not DATABASE_URL:
+    raise RuntimeError("PAPERPRO_DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
+
+# Load model and connect to the database
 embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
 
-chroma_client = chromadb.PersistentClient(path=CHROMA_PATH)
-paper_collection = chroma_client.get_or_create_collection(name=COLLECTION_NAME)
+conn = psycopg.connect(DATABASE_URL, autocommit=True, prepare_threshold=None)
+conn.execute("create extension if not exists vector")
+register_vector(conn)
+
+_table = sql.Identifier(TABLE_NAME)
+
+
+# Create the table and indexes if needed. Mirrors backend/db/schema.sql, with a configurable table name
+def _ensure_schema():
+    def index(suffix):
+        return sql.Identifier(f"{TABLE_NAME}_{suffix}")
+
+    statements = [
+        sql.SQL(
+            "create table if not exists {table} ("
+            " id text primary key, paper_id text not null, title text, page int,"
+            " source text not null, owner_id text not null default 'public',"
+            " content text not null, embedding vector({dim}) not null,"
+            " metadata jsonb not null default '{{}}'::jsonb)"
+        ).format(table=_table, dim=sql.Literal(EMBEDDING_DIM)),
+        sql.SQL("create index if not exists {i} on {table} (paper_id)").format(i=index("paper_id_idx"), table=_table),
+        sql.SQL("create index if not exists {i} on {table} (owner_id)").format(i=index("owner_idx"), table=_table),
+        sql.SQL("create index if not exists {i} on {table} using hnsw (embedding vector_cosine_ops)").format(
+            i=index("embedding_idx"), table=_table),
+        sql.SQL("alter table {table} enable row level security").format(table=_table),
+    ]
+    for statement in statements:
+        conn.execute(statement)
+
+
+_ensure_schema()
+
 
 # Turn list of strings into a list of vectors
 def embed_texts(texts):
     vectors = embedding_model.encode(texts, normalize_embeddings=True)
     return vectors.tolist()
+
+
+def _split_metadata(metadata):
+    columns = {key: metadata.get(key) for key in COLUMN_KEYS}
+    columns["owner_id"] = columns["owner_id"] or "public"
+    extra = {key: value for key, value in metadata.items() if key not in COLUMN_KEYS}
+    return columns, extra
+
+
+def _row_to_dict(row):
+    chunk_id, paper_id, title, page, source, owner_id, content, extra, *rest = row
+    result = {
+        "id": chunk_id,
+        "content": content,
+        "metadata": {
+            "paper_id": paper_id, "title": title, "page": page,
+            "source": source, "owner_id": owner_id, **(extra or {}),
+        },
+    }
+    if rest:
+        result["distance"] = rest[0]
+    return result
+
+
+_SELECT_COLUMNS = sql.SQL("id, paper_id, title, page, source, owner_id, content, metadata")
+
+
+# Insert chunks. Existing IDs are skipped, so re-running is safe
+def add_chunks(ids, texts, metadatas, embeddings):
+    rows = []
+    for chunk_id, text, metadata, embedding in zip(ids, texts, metadatas, embeddings):
+        columns, extra = _split_metadata(metadata or {})
+        rows.append((
+            chunk_id, columns["paper_id"], columns["title"], columns["page"],
+            columns["source"] or "library", columns["owner_id"], text,
+            np.asarray(embedding, dtype=np.float32), Jsonb(extra),
+        ))
+    query = sql.SQL(
+        "insert into {table} (id, paper_id, title, page, source, owner_id, content, embedding, metadata) "
+        "values (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s) on conflict (id) do nothing"
+    ).format(table=_table)
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.executemany(query, rows)
+
+
+def paper_exists(paper_id):
+    query = sql.SQL("select 1 from {table} where paper_id = %s limit 1").format(table=_table)
+    return conn.execute(query, (paper_id,)).fetchone() is not None
+
+
+def count_chunks():
+    return conn.execute(sql.SQL("select count(*) from {table}").format(table=_table)).fetchone()[0]
+
+
+def get_chunks(paper_id):
+    query = sql.SQL("select {cols} from {table} where paper_id = %s order by id").format(
+        cols=_SELECT_COLUMNS, table=_table)
+    return [_row_to_dict(row) for row in conn.execute(query, (paper_id,)).fetchall()]
+
+
+# Nearest chunks by cosine distance. owner_ids=None searches every owner
+def query_chunks(query_embedding, n_results=5, owner_ids=("public",)):
+    vector = np.asarray(query_embedding, dtype=np.float32)
+    where = sql.SQL("")
+    params = [vector]
+    if owner_ids is not None:
+        where = sql.SQL("where owner_id = any(%s)")
+        params.append(list(owner_ids))
+    params.append(n_results)
+    query = sql.SQL(
+        "select {cols}, embedding <=> %s::vector as distance from {table} {where} "
+        "order by distance limit %s"
+    ).format(cols=_SELECT_COLUMNS, table=_table, where=where)
+    return [_row_to_dict(row) for row in conn.execute(query, params).fetchall()]
+
+
+def delete_paper(paper_id):
+    conn.execute(sql.SQL("delete from {table} where paper_id = %s").format(table=_table), (paper_id,))
+
+
+def delete_all():
+    conn.execute(sql.SQL("delete from {table}").format(table=_table))

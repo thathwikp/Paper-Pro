@@ -21,7 +21,7 @@ CATEGORIES = {
 }
 YEARS = [2018, 2020, 2022, 2024, 2025]
 PAPERS_PER_CELL = 2     # Papers per (category, year) pair
-MAX_RANDOM_OFFSET = 200  # How far into a cell's results we may start, so reruns aren't all the newest papers
+MAX_RANDOM_OFFSET = 200  
 
 
 # List every (field, category, year) cell to sample from
@@ -67,7 +67,7 @@ def build_library(years=YEARS, per_cell=PAPERS_PER_CELL, limit=None, dry_run=Fal
                 offset=rng.randrange(MAX_RANDOM_OFFSET),
                 sort_by=arxiv.SortCriterion.SubmittedDate,
             )
-        except Exception as error:  # a flaky API call shouldn't end an hour-long run
+        except Exception as error:  
             print(f"Search failed: {error}")
             failures.append((category, year, str(error)))
             continue
@@ -93,13 +93,13 @@ def build_library(years=YEARS, per_cell=PAPERS_PER_CELL, limit=None, dry_run=Fal
                 papers_per_field[field] += 1
 
     # Imported here so --dry-run stays fast
-    from backend.rag.store import paper_collection
+    from backend.rag.store import count_chunks
 
     print("\n--- Summary ---")
     for field, count in sorted(papers_per_field.items()):
         print(f"{field:25} {count}")
     print(f"Papers: {sum(papers_per_field.values())}, failures: {len(failures)}")
-    print(f"Chunks in database: {paper_collection.count()}")
+    print(f"Chunks in database: {count_chunks()}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,11 @@
+arxiv
+chromadb  # only needed for backend/scripts/migrate_chroma_to_supabase.py; remove after migrating
+langchain-text-splitters
+numpy
+pgvector
+psycopg[binary]
+pymupdf
+pytest
+python-dotenv
+requests
+sentence-transformers

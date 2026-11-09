@@ -4,7 +4,7 @@ import hashlib
 import pymupdf
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from backend.rag.store import paper_collection, embed_texts
+from backend.rag.store import add_chunks, embed_texts, paper_exists
 
 # Configuration
 CHUNK_SIZE = 1000           # Num chars per chunk
@@ -26,8 +26,7 @@ def make_paper_id(pdf_path):
 
 # Check whether any chunks with this paper ID are already stored
 def is_already_ingested(paper_id):
-    existing = paper_collection.get(where={"paper_id": paper_id}, limit=1)
-    return len(existing["ids"]) > 0
+    return paper_exists(paper_id)
 
 
 # Open PDF and split each page into chunks. Returns (page_number, chunk_text) pairs
@@ -62,7 +61,7 @@ def ingest_pdf(pdf_path, title, source="library", owner_id="public", extra_metad
         print(f"Skipping '{title}' (no extractable text)")
         return None
 
-    # Build the three lists Chroma expects: IDs, texts, and metadata
+    # Build parallel lists of IDs, texts, and metadata
     chunk_ids = []
     chunk_texts = []
     chunk_metadata = []
@@ -81,12 +80,7 @@ def ingest_pdf(pdf_path, title, source="library", owner_id="public", extra_metad
 
     # Embed all chunks in one batch
     chunk_vectors = embed_texts(chunk_texts)
-    paper_collection.add(
-        ids=chunk_ids,
-        documents=chunk_texts,
-        metadatas=chunk_metadata,
-        embeddings=chunk_vectors,
-    )
+    add_chunks(chunk_ids, chunk_texts, chunk_metadata, chunk_vectors)
 
     print(f"Ingested '{title}': {len(chunk_ids)} chunks")
     return paper_id

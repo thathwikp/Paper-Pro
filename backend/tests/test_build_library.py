@@ -38,7 +38,7 @@ def test_fetch_pdf_rejects_non_pdf(monkeypatch):
 def test_extra_metadata_is_stored(tmp_path):
     import pymupdf
     from backend.rag import ingest
-    from backend.rag.store import paper_collection
+    from backend.rag.store import delete_paper, get_chunks
 
     document = pymupdf.open()
     page = document.new_page()
@@ -48,6 +48,6 @@ def test_extra_metadata_is_stored(tmp_path):
 
     paper_id = ingest.ingest_pdf(str(pdf), "Galaxies", extra_metadata={"field": "Astrophysics", "year": 2024})
 
-    metadata = paper_collection.get(where={"paper_id": paper_id}, limit=1)["metadatas"][0]
+    metadata = get_chunks(paper_id)[0]["metadata"]
     assert metadata["field"] == "Astrophysics" and metadata["year"] == 2024
-    paper_collection.delete(where={"paper_id": paper_id})
+    delete_paper(paper_id)

@@ -3,7 +3,7 @@ import pymupdf
 import pytest
 
 from backend.rag import ingest
-from backend.rag.store import paper_collection, embed_texts, CHROMA_PATH
+from backend.rag.store import TABLE_NAME, count_chunks, delete_all, embed_texts, get_chunks, query_chunks
 
 
 def make_pdf(path, pages):
@@ -22,14 +22,12 @@ def long_text(topic, sentences=40):
 
 @pytest.fixture(autouse=True)
 def clean_collection():
-    existing = paper_collection.get()["ids"]
-    if existing:
-        paper_collection.delete(ids=existing)
+    delete_all()
     yield
 
 
-def test_uses_temp_database():
-    assert "paperpro_test_chroma_" in CHROMA_PATH
+def test_uses_test_table():
+    assert TABLE_NAME == "chunks_test"
 
 
 def test_make_paper_id_is_deterministic_and_content_based(tmp_path):
@@ -66,9 +64,9 @@ def test_ingest_stores_chunks_with_metadata(tmp_path):
 
     paper_id = ingest.ingest_pdf(pdf, "Cats and Dogs", source="upload", owner_id="u1")
 
-    assert paper_collection.count() == expected
-    stored = paper_collection.get(where={"paper_id": paper_id})
-    for metadata in stored["metadatas"]:
+    assert count_chunks() == expected
+    for chunk in get_chunks(paper_id):
+        metadata = chunk["metadata"]
         assert metadata["title"] == "Cats and Dogs"
         assert metadata["source"] == "upload"
         assert metadata["owner_id"] == "u1"
@@ -78,17 +76,17 @@ def test_ingest_stores_chunks_with_metadata(tmp_path):
 def test_ingest_twice_is_skipped(tmp_path):
     pdf = make_pdf(tmp_path / "p.pdf", [long_text("cats")])
     ingest.ingest_pdf(pdf, "Cats")
-    count = paper_collection.count()
+    count = count_chunks()
 
     ingest.ingest_pdf(pdf, "Cats again, different title")
 
-    assert paper_collection.count() == count
+    assert count_chunks() == count
 
 
 def test_pdf_without_text_does_not_crash(tmp_path):
     pdf = make_pdf(tmp_path / "blank.pdf", [""])
     assert ingest.ingest_pdf(pdf, "Blank") is None
-    assert paper_collection.count() == 0
+    assert count_chunks() == 0
 
 
 def test_embeddings_shape_and_similarity():
@@ -107,7 +105,14 @@ def test_query_finds_the_right_paper(tmp_path):
     cats = ingest.ingest_pdf(make_pdf(tmp_path / "c.pdf", [long_text("feline cats and whiskers")]), "Cats")
     finance = ingest.ingest_pdf(make_pdf(tmp_path / "f.pdf", [long_text("stock market investing")]), "Finance")
 
-    result = paper_collection.query(query_embeddings=embed_texts(["stock market investing"]), n_results=1)
+    top = query_chunks(embed_texts(["stock market investing"])[0], n_results=1)[0]
 
-    assert result["metadatas"][0][0]["paper_id"] == finance
-    assert result["metadatas"][0][0]["paper_id"] != cats
+    assert top["metadata"]["paper_id"] == finance
+    assert top["metadata"]["paper_id"] != cats
+
+
+def test_query_filters_by_owner(tmp_path):
+    ingest.ingest_pdf(make_pdf(tmp_path / "u.pdf", [long_text("private notes")]), "Mine", source="upload", owner_id="u1")
+
+    assert query_chunks(embed_texts(["private notes"])[0], owner_ids=("public",)) == []
+    assert query_chunks(embed_texts(["private notes"])[0], owner_ids=("u1",))
