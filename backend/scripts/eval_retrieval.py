@@ -1,0 +1,121 @@
+# Measures retrieval quality on a fixed set of questions with known answer papers
+# Usage (from project root): python -m backend.scripts.eval_retrieval [--k 10] [--label baseline] [--show-misses]
+#                             [--filter-by-field]
+#
+# Metrics (paper-level: a question counts as answered if ANY chunk from a correct paper is retrieved):
+#   hit@k  share of questions whose correct paper appears in the top k results
+#   MRR    mean reciprocal rank: average of 1/rank of the first correct result (0 if not found).
+#          Rank 1 -> 1.0, rank 2 -> 0.5, rank 5 -> 0.2. Rewards putting the right paper near the top
+# Stricter page-level metrics: "detail" questions also list the page the answer came from
+# ("pages": [[paper_id, page], ...]); a page hit needs a chunk from that exact page.
+# This matters for generation later, where the LLM needs the actual passage, not just the paper
+import argparse
+import csv
+import json
+import statistics
+import time
+from datetime import datetime
+from pathlib import Path
+
+EVAL_DIR = Path(__file__).resolve().parents[1] / "eval"
+QUESTIONS_PATH = EVAL_DIR / "retrieval_questions.jsonl"
+RESULTS_PATH = EVAL_DIR / "results.csv"
+HIT_KS = (1, 3, 5, 10)
+
+
+def load_questions(path=QUESTIONS_PATH):
+    with open(path, encoding="utf-8") as file:
+        return [json.loads(line) for line in file if line.strip()]
+
+
+# Rank (1-based) of the first result matching is_correct, or None if none was retrieved
+def first_correct_rank(results, is_correct):
+    for rank, chunk in enumerate(results, start=1):
+        if is_correct(chunk):
+            return rank
+    return None
+
+
+def summarize(ranks, k, prefix=""):
+    summary = {f"{prefix}hit@{n}": sum(r is not None and r <= n for r in ranks) / len(ranks)
+               for n in HIT_KS if n <= k}
+    summary[f"{prefix}mrr"] = statistics.mean(1 / r if r else 0 for r in ranks)
+    return summary
+
+
+def print_row(name, summary, n):
+    print(f"  {name:8} " + "  ".join(f"{metric} {value:.3f}" for metric, value in summary.items()) + f"  (n={n})")
+
+
+def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False, **retrieve_kwargs):
+    from backend.rag.retrieve import retrieve  # imported late: loads the embedding model
+
+    questions = load_questions()
+    ranks, page_ranks, latencies, misses = [], [], [], []
+
+    for item in questions:
+        start = time.perf_counter()
+        # filter_by_field simulates a user restricting the search to the question's field
+        kwargs = {**retrieve_kwargs, "fields": [item["field"]]} if filter_by_field else retrieve_kwargs
+        results = retrieve(item["question"], k=k, **kwargs)
+        latencies.append(time.perf_counter() - start)
+
+        papers = set(item["paper_ids"])
+        rank = first_correct_rank(results, lambda chunk: chunk.paper_id in papers)
+        ranks.append(rank)
+
+        page_rank = None
+        if "pages" in item:
+            pages = {tuple(pair) for pair in item["pages"]}
+            page_rank = first_correct_rank(results, lambda chunk: (chunk.paper_id, chunk.page) in pages)
+            page_ranks.append(page_rank)
+
+        if rank != 1 or ("pages" in item and page_rank != 1):
+            misses.append((item, rank, page_rank, results))
+
+    # Paper-level overall and by question type, then page-level for detail questions
+    summary = summarize(ranks, k)
+    print(f"\n{len(questions)} questions, k={k}  {label}")
+    print("Paper level:")
+    print_row("overall", summary, len(ranks))
+    for kind in sorted({q["type"] for q in questions}):
+        kind_ranks = [r for r, q in zip(ranks, questions) if q["type"] == kind]
+        print_row(kind, summarize(kind_ranks, k), len(kind_ranks))
+    if page_ranks:
+        page_summary = summarize(page_ranks, k, prefix="page_")
+        summary.update(page_summary)
+        print("Page level (detail questions):")
+        print_row("overall", page_summary, len(page_ranks))
+    print(f"Median latency {statistics.median(latencies) * 1000:.0f} ms")
+
+    if show_misses:
+        print("\nNot ranked first (paper rank / page rank):")
+        for item, rank, page_rank, results in misses:
+            page_note = f" / page {page_rank or 'not found'}" if "pages" in item else ""
+            print(f"\n  [paper {rank or 'not found'}{page_note}] {item['question']}")
+            for chunk in results[:3]:
+                print(f"      {chunk.score:.3f}  p{chunk.page:<3} {chunk.title[:75]}")
+
+    # Append to a CSV so every step's numbers can be compared later
+    if save:
+        new_file = not RESULTS_PATH.exists()
+        with open(RESULTS_PATH, "a", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file)
+            if new_file:
+                writer.writerow(["timestamp", "label", "k", "n", *summary.keys(), "median_ms"])
+            writer.writerow([datetime.now().isoformat(timespec="seconds"), label, k, len(questions),
+                             *(f"{v:.3f}" for v in summary.values()),
+                             f"{statistics.median(latencies) * 1000:.0f}"])
+    return summary
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--k", type=int, default=10, help="number of chunks to retrieve per question")
+    parser.add_argument("--label", default="", help="name for this run in results.csv, e.g. 'baseline'")
+    parser.add_argument("--show-misses", action="store_true", help="print questions not answered at rank 1")
+    parser.add_argument("--filter-by-field", action="store_true",
+                        help="restrict each question to its own field (simulates a field filter in the UI)")
+    parser.add_argument("--no-save", action="store_true", help="don't append to results.csv")
+    args = parser.parse_args()
+    evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field)

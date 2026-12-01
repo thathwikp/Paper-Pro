@@ -42,8 +42,15 @@ def _to_retrieved_chunk(row):
     )
 
 
-# Return the k chunks most similar to the question, best first
-def retrieve(question, k=5, owner_ids=("public",)):
+# Return the k chunks most similar to the question, best first.
+# Optional filters narrow the search before ranking:
+#   fields      e.g. ["Economics", "Statistics"]  (the field names in build_library.CATEGORIES)
+#   year_range  inclusive (start, end), either side may be None, e.g. (2022, None)
+#   paper_ids   restrict to specific papers, e.g. to ask about one uploaded PDF
+def retrieve(question, k=5, *, fields=None, year_range=None, paper_ids=None, owner_ids=("public",)):
     question_vector = embed_texts([question])[0]
-    rows = query_chunks(question_vector, n_results=k, owner_ids=owner_ids)
+    rows = query_chunks(
+        question_vector, n_results=k, owner_ids=owner_ids,
+        fields=fields, year_range=year_range, paper_ids=paper_ids,
+    )
     return [_to_retrieved_chunk(row) for row in rows]

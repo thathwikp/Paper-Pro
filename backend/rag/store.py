@@ -43,6 +43,11 @@ def _connect():
         keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
     )
     connection.execute("create extension if not exists vector")
+    # HNSW applies WHERE filters AFTER collecting its ~40 nearest candidates (hnsw.ef_search), so a
+    # selective filter (e.g. one field) can silently return fewer than k rows, or none. Iterative scan
+    # (pgvector >= 0.8) keeps searching until k rows pass the filter. relaxed_order is faster but may
+    # return rows slightly out of order, so query_chunks re-sorts by distance
+    connection.execute("set hnsw.iterative_scan = relaxed_order")
     register_vector(connection)
     return connection
 
@@ -172,20 +177,48 @@ def get_chunks(paper_id):
     return [_row_to_dict(row) for row in get_connection().execute(query, (paper_id,)).fetchall()]
 
 
-# Nearest chunks by cosine distance. owner_ids=None searches every owner
-@_retry_on_disconnect
-def query_chunks(query_embedding, n_results=5, owner_ids=("public",)):
-    vector = np.asarray(query_embedding, dtype=np.float32)
-    where = sql.SQL("")
-    params = [vector]
+# Build a WHERE clause from optional filters. Each filter left as None is skipped
+def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None):
+    conditions, params = [], []
     if owner_ids is not None:
-        where = sql.SQL("where owner_id = any(%s)")
+        conditions.append(sql.SQL("owner_id = any(%s)"))
         params.append(list(owner_ids))
-    params.append(n_results)
+    if fields is not None:
+        conditions.append(sql.SQL("metadata->>'field' = any(%s)"))
+        params.append(list(fields))
+    if paper_ids is not None:
+        conditions.append(sql.SQL("paper_id = any(%s)"))
+        params.append(list(paper_ids))
+    if year_range is not None:
+        # Inclusive (start, end); either side may be None for an open range
+        start, end = year_range
+        if start is not None:
+            conditions.append(sql.SQL("(metadata->>'year')::int >= %s"))
+            params.append(start)
+        if end is not None:
+            conditions.append(sql.SQL("(metadata->>'year')::int <= %s"))
+            params.append(end)
+    if not conditions:
+        return sql.SQL(""), params
+    return sql.SQL("where ") + sql.SQL(" and ").join(conditions), params
+
+
+# Nearest chunks by cosine distance, best first. owner_ids=None searches every owner.
+# Optional filters: fields (e.g. ["Economics"]), year_range (e.g. (2020, None)), paper_ids
+@_retry_on_disconnect
+def query_chunks(query_embedding, n_results=5, owner_ids=("public",), fields=None, year_range=None,
+                 paper_ids=None):
+    vector = np.asarray(query_embedding, dtype=np.float32)
+    where, filter_params = _filter_clause(owner_ids, fields, year_range, paper_ids)
+    # The inner query uses the HNSW index (possibly slightly out of order with relaxed iterative scan);
+    # the outer query re-sorts the k rows exactly. "materialized" stops Postgres merging the two
     query = sql.SQL(
-        "select {cols}, embedding <=> %s::vector as distance from {table} {where} "
-        "order by distance limit %s"
+        "with nearest as materialized ("
+        " select {cols}, embedding <=> %s::vector as distance from {table} {where}"
+        " order by distance limit %s"
+        ") select * from nearest order by distance"
     ).format(cols=_SELECT_COLUMNS, table=_table, where=where)
+    params = [vector, *filter_params, n_results]
     return [_row_to_dict(row) for row in get_connection().execute(query, params).fetchall()]
 
 
