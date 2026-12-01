@@ -1,52 +1,53 @@
-# Prints statistics about the paper library stored in the local Chroma DB (data/chroma_db)
-# Usage (from project root): python -m backend.scripts.corpus_stats [--chroma-path PATH]
-import argparse
-import statistics
-from collections import Counter, defaultdict
+# Prints statistics about the paper library stored in Supabase
+# Usage (from project root): python -m backend.scripts.corpus_stats
+# Connects directly instead of importing backend.rag.store, so the embedding model isn't loaded
+import os
 from pathlib import Path
 
-import chromadb
+import psycopg
+from dotenv import load_dotenv
+from psycopg import sql
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PAGE_SIZE = 5000
+load_dotenv(PROJECT_ROOT / ".env")
+TABLE = sql.Identifier(os.environ.get("PAPERPRO_TABLE", "chunks"))
 
 
-def corpus_stats(chroma_path):
-    collection = chromadb.PersistentClient(path=str(chroma_path)).get_collection("papers")
-    total = collection.count()
+def corpus_stats():
+    conn = psycopg.connect(os.environ["PAPERPRO_DATABASE_URL"], prepare_threshold=None)
 
-    metadatas, documents = [], []
-    for offset in range(0, total, PAGE_SIZE):
-        page = collection.get(include=["metadatas", "documents"], limit=PAGE_SIZE, offset=offset)
-        metadatas += page["metadatas"]
-        documents += page["documents"]
+    def run(query):
+        return conn.execute(sql.SQL(query).format(table=TABLE)).fetchall()
 
-    chunks_per_paper = defaultdict(int)
-    for metadata in metadatas:
-        chunks_per_paper[metadata["paper_id"]] += 1
-    papers = {metadata["paper_id"]: metadata for metadata in metadatas}
-    counts = list(chunks_per_paper.values())
+    chunks, papers, pages, characters, categories = run(
+        "select count(*), count(distinct paper_id), count(distinct (paper_id, page)),"
+        " coalesce(sum(length(content)), 0), count(distinct metadata->>'category') from {table}"
+    )[0]
+    print(f"Chunks: {chunks}")
+    print(f"Papers: {papers}")
+    print(f"Pages: {pages}")
+    print(f"Characters: {characters}")
+    print(f"Distinct categories: {categories}")
 
-    print(f"Chunks: {total}")
-    print(f"Papers: {len(papers)}")
-    if counts:
-        print(f"Chunks per paper: mean {statistics.mean(counts):.1f}, median {statistics.median(counts):g}, "
-              f"min {min(counts)}, max {max(counts)}")
-    print(f"Pages: {len({(m['paper_id'], m['page']) for m in metadatas})}")
-    print(f"Characters: {sum(map(len, documents))}")
-    print(f"Distinct categories: {len({m.get('category') for m in papers.values()})}")
+    if papers:
+        mean, median, low, high = run(
+            "select avg(n), percentile_cont(0.5) within group (order by n), min(n), max(n)"
+            " from (select count(*) as n from {table} group by paper_id) per_paper"
+        )[0]
+        print(f"Chunks per paper: mean {mean:.1f}, median {median:g}, min {low}, max {high}")
 
+    # One row per paper, so papers aren't counted once per chunk
+    per_paper = "(select distinct on (paper_id) paper_id, metadata from {table}) papers"
     print("\nPapers per field:")
-    for field, count in Counter(m.get("field") for m in papers.values()).most_common():
+    for field, count in run(f"select metadata->>'field', count(*) from {per_paper} group by 1 order by 2 desc"):
         print(f"  {str(field):25} {count}")
 
     print("\nPapers per year:")
-    for year, count in sorted(Counter(m.get("year") for m in papers.values()).items(), key=lambda item: str(item[0])):
+    for year, count in run(f"select metadata->>'year', count(*) from {per_paper} group by 1 order by 1"):
         print(f"  {year}  {count}")
+
+    conn.close()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--chroma-path", type=Path, default=PROJECT_ROOT / "data" / "chroma_db")
-    args = parser.parse_args()
-    corpus_stats(args.chroma_path)
+    corpus_stats()
