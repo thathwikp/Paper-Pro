@@ -1,4 +1,5 @@
 # Sets up the embedding model and the Supabase (Postgres + pgvector) vector store
+import functools
 import os
 from pathlib import Path
 
@@ -25,17 +26,52 @@ COLUMN_KEYS = ("paper_id", "title", "page", "source", "owner_id")
 if not DATABASE_URL:
     raise RuntimeError("PAPERPRO_DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
 
-# Load model and connect to the database
+# Load the embedding model
 embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
-
-conn = psycopg.connect(DATABASE_URL, autocommit=True, prepare_threshold=None)
-conn.execute("create extension if not exists vector")
-register_vector(conn)
 
 _table = sql.Identifier(TABLE_NAME)
 
+# Database connection. Supabase closes connections that sit idle (e.g. a notebook left open),
+# so it is opened through get_connection() and reopened whenever it has been closed
+_conn = None
+
+
+def _connect():
+    connection = psycopg.connect(
+        DATABASE_URL, autocommit=True, prepare_threshold=None,
+        # TCP keepalives make idle connections less likely to be dropped
+        keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+    )
+    connection.execute("create extension if not exists vector")
+    register_vector(connection)
+    return connection
+
+
+def get_connection():
+    global _conn
+    if _conn is None or _conn.closed:
+        _conn = _connect()
+    return _conn
+
+
+# Decorator: if the connection dropped, reconnect and run the function once more.
+# Safe because every write here is idempotent (inserts skip existing IDs, deletes can repeat)
+def _retry_on_disconnect(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        global _conn
+        try:
+            return function(*args, **kwargs)
+        except psycopg.OperationalError:
+            if _conn is not None:
+                _conn.close()
+            _conn = None
+            return function(*args, **kwargs)
+    return wrapper
+
 
 # Create the table and indexes if needed. Mirrors backend/db/schema.sql, with a configurable table name
+@_retry_on_disconnect
 def _ensure_schema():
     def index(suffix):
         return sql.Identifier(f"{TABLE_NAME}_{suffix}")
@@ -55,7 +91,7 @@ def _ensure_schema():
         sql.SQL("alter table {table} enable row level security").format(table=_table),
     ]
     for statement in statements:
-        conn.execute(statement)
+        get_connection().execute(statement)
 
 
 _ensure_schema()
@@ -99,6 +135,7 @@ _SELECT_COLUMNS = sql.SQL("id, paper_id, title, page, source, owner_id, content,
 
 
 # Insert chunks. Existing IDs are skipped, so re-running is safe
+@_retry_on_disconnect
 def add_chunks(ids, texts, metadatas, embeddings):
     rows = []
     for chunk_id, text, metadata, embedding in zip(ids, texts, metadatas, embeddings):
@@ -112,26 +149,31 @@ def add_chunks(ids, texts, metadatas, embeddings):
         "insert into {table} (id, paper_id, title, page, source, owner_id, content, embedding, metadata) "
         "values (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s) on conflict (id) do nothing"
     ).format(table=_table)
+    conn = get_connection()
     with conn.transaction(), conn.cursor() as cursor:
         cursor.executemany(query, rows)
 
 
+@_retry_on_disconnect
 def paper_exists(paper_id):
     query = sql.SQL("select 1 from {table} where paper_id = %s limit 1").format(table=_table)
-    return conn.execute(query, (paper_id,)).fetchone() is not None
+    return get_connection().execute(query, (paper_id,)).fetchone() is not None
 
 
+@_retry_on_disconnect
 def count_chunks():
-    return conn.execute(sql.SQL("select count(*) from {table}").format(table=_table)).fetchone()[0]
+    return get_connection().execute(sql.SQL("select count(*) from {table}").format(table=_table)).fetchone()[0]
 
 
+@_retry_on_disconnect
 def get_chunks(paper_id):
     query = sql.SQL("select {cols} from {table} where paper_id = %s order by id").format(
         cols=_SELECT_COLUMNS, table=_table)
-    return [_row_to_dict(row) for row in conn.execute(query, (paper_id,)).fetchall()]
+    return [_row_to_dict(row) for row in get_connection().execute(query, (paper_id,)).fetchall()]
 
 
 # Nearest chunks by cosine distance. owner_ids=None searches every owner
+@_retry_on_disconnect
 def query_chunks(query_embedding, n_results=5, owner_ids=("public",)):
     vector = np.asarray(query_embedding, dtype=np.float32)
     where = sql.SQL("")
@@ -144,12 +186,14 @@ def query_chunks(query_embedding, n_results=5, owner_ids=("public",)):
         "select {cols}, embedding <=> %s::vector as distance from {table} {where} "
         "order by distance limit %s"
     ).format(cols=_SELECT_COLUMNS, table=_table, where=where)
-    return [_row_to_dict(row) for row in conn.execute(query, params).fetchall()]
+    return [_row_to_dict(row) for row in get_connection().execute(query, params).fetchall()]
 
 
+@_retry_on_disconnect
 def delete_paper(paper_id):
-    conn.execute(sql.SQL("delete from {table} where paper_id = %s").format(table=_table), (paper_id,))
+    get_connection().execute(sql.SQL("delete from {table} where paper_id = %s").format(table=_table), (paper_id,))
 
 
+@_retry_on_disconnect
 def delete_all():
-    conn.execute(sql.SQL("delete from {table}").format(table=_table))
+    get_connection().execute(sql.SQL("delete from {table}").format(table=_table))

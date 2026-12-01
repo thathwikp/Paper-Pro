@@ -1,4 +1,5 @@
 import numpy as np
+import psycopg
 import pymupdf
 import pytest
 
@@ -124,3 +125,21 @@ def test_add_chunks_strips_nul_bytes():
     chunk = get_chunks("nul")[0]
     assert chunk["content"] == "badtext"
     assert chunk["metadata"]["title"] == "Title"
+
+
+def test_reconnects_after_dropped_connection(monkeypatch):
+    from backend.rag import store
+
+    # Stand-in for a connection the server has closed: psycopg only notices when you use it
+    class DroppedConnection:
+        closed = False
+
+        def execute(self, *args, **kwargs):
+            raise psycopg.OperationalError("the connection is closed")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(store, "_conn", DroppedConnection())
+    assert count_chunks() == 0  # reconnected and retried instead of raising
+    assert not isinstance(store._conn, DroppedConnection)
