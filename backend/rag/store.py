@@ -67,7 +67,13 @@ def embed_texts(texts):
     return vectors.tolist()
 
 
+# Postgres text/jsonb can't store NUL (0x00) bytes, which some PDFs produce during text extraction
+def _strip_nul(value):
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
 def _split_metadata(metadata):
+    metadata = {key: _strip_nul(value) for key, value in metadata.items()}
     columns = {key: metadata.get(key) for key in COLUMN_KEYS}
     columns["owner_id"] = columns["owner_id"] or "public"
     extra = {key: value for key, value in metadata.items() if key not in COLUMN_KEYS}
@@ -99,7 +105,7 @@ def add_chunks(ids, texts, metadatas, embeddings):
         columns, extra = _split_metadata(metadata or {})
         rows.append((
             chunk_id, columns["paper_id"], columns["title"], columns["page"],
-            columns["source"] or "library", columns["owner_id"], text,
+            columns["source"] or "library", columns["owner_id"], _strip_nul(text),
             np.asarray(embedding, dtype=np.float32), Jsonb(extra),
         ))
     query = sql.SQL(

@@ -1,0 +1,1109 @@
+
+> I just ran the build_library script and now I have a chromadb file with the
+  vector database. However, I want to move it to supabase so that users don't
+  have to download the whole chromadb from the github repo or reembed the db on
+  their own. How cna i do this?
+
+● I'll look at the project structure first.
+
+  Searched for 4 patterns, read 5 files (ctrl+o to expand)
+
+● The codebase is small. Before I write the plan, I need two decisions from you.
+
+● User answered Claude's questions:
+  ⎿  · Should Supabase (Postgres + pgvector) fully replace Chroma, so ingest,
+     uploads, and queries all go to Supabase? Or should Supabase only host the
+     prebuilt library, with Chroma still used locally? → Full replace
+     (Recommended)
+     · Who runs the backend that connects to Supabase? This decides which
+     credentials can be exposed. → I host one backend
+
+● Updated plan
+  ⎿  /plan to preview
+
+● User approved Claude's plan
+  ⎿  Plan saved to: ~\.claude\plans\i-just-ran-the-delegated-hoare.md · /plan to
+     edit
+     Move the vector store from Chroma to Supabase (pgvector)
+
+     Context
+
+     build_library.py filled a local Chroma DB at data/chroma_db/. That folder
+     is gitignored, so anyone cloning the repo has to rebuild and re-embed the
+     library. The goal is to host the vectors in Supabase Postgres with
+     pgvector. Only one hosted backend connects, so it can use a private
+     Postgres connection string. Chroma is replaced completely. The existing
+     vectors are copied over once, with no re-embedding.
+
+     Approach
+
+     1. Supabase setup (manual, in the dashboard)
+
+     - Create the project. Under Database → Extensions, enable vector.
+     - Copy the Session pooler connection string (port 5432). On the free tier
+       the direct connection is IPv6-only, so the pooler is the safer choice.
+     - Add it to a gitignored .env as PAPERPRO_DATABASE_URL=postgresql://....
+       Add .env to .gitignore and commit a .env.example.
+
+     2. Schema: new file backend/db/schema.sql
+
+     It is also applied idempotently from store.py.
+     create extension if not exists vector;
+     create table if not exists chunks (
+       id        text primary key,          -- "{paper_id}_{chunk_index}", same
+     as today
+       paper_id  text not null,
+       title     text,
+       page      int,
+       source    text not null,             -- 'library' | 'upload'
+       owner_id  text not null default 'public',
+       content   text not null,
+       embedding vector(384) not null,      -- all-MiniLM-L6-v2
+       metadata  jsonb not null default '{}'  -- arxiv_id, field, category,
+     year, ...
+     );
+     create index if not exists chunks_paper_id_idx on chunks (paper_id);
+     create index if not exists chunks_owner_idx on chunks (owner_id);
+     create index if not exists chunks_embedding_idx on chunks using hnsw
+     (embedding vector_cosine_ops);
+     alter table chunks enable row level security;  -- no policies: blocks
+     anon/PostgREST access; backend's postgres role bypasses RLS
+     The embeddings are already normalized (normalize_embeddings=True), so
+     cosine distance (<=>) is correct.
+
+     3. Rewrite backend/rag/store.py
+
+     Keep embed_texts, EMBEDDING_MODEL_NAME, and PROJECT_ROOT. Replace the
+     Chroma client with:
+     - load_dotenv() and read PAPERPRO_DATABASE_URL. Read the table name from
+       PAPERPRO_TABLE (default chunks).
+     - One module-level psycopg.connect(url, autocommit=True) plus
+       pgvector.psycopg.register_vector(conn). Then run the DDL above, with the
+       table name substituted via psycopg.sql.Identifier.
+     - Small functions that replace the paper_collection calls in use today:
+       - add_chunks(ids, texts, metadatas, embeddings): executemany insert on
+         conflict (id) do nothing. Known keys (paper_id, title, page, source,
+         owner_id) go to columns and the rest go to metadata jsonb.
+       - paper_exists(paper_id) -> bool
+       - count_chunks() -> int
+       - query_chunks(query_embedding, n_results=5, owner_ids=("public",)) ->
+         list[dict]: order by embedding <=> %s limit %s. Each dict has id,
+         content, metadata (columns merged with jsonb), and distance.
+       - get_chunks(paper_id) -> list[dict] and delete_all() (for tests).
+
+     4. Update callers
+
+     - backend/rag/ingest.py: is_already_ingested → paper_exists, and
+       paper_collection.add(...) → add_chunks(...). Chunking and metadata logic
+       stays the same.
+     - backend/rag/build_library.py:96-102
+       (backend/rag/build_library.py#L96-L102): paper_collection.count() →
+       count_chunks().
+     - backend/scripts/smoke_test.py: use query_chunks.
+     - backend/tests/conftest.py: set PAPERPRO_TABLE=chunks_test instead of the
+       temp Chroma path, so tests never touch the real table.
+     - backend/tests/test_ingest.py: the fixture calls delete_all().
+       test_uses_temp_database asserts the table is chunks_test. The rest switch
+       to count_chunks / get_chunks / query_chunks.
+
+     5. One-time migration script: new file
+     backend/scripts/migrate_chroma_to_supabase.py
+
+     - Open chromadb.PersistentClient(path=data/chroma_db) directly and get the
+       collection "papers". The script does not import Chroma through store.
+     - Page through it with
+       collection.get(include=["documents","metadatas","embeddings"], limit=500,
+       offset=k). Pass each page to store.add_chunks (idempotent, so a rerun is
+       safe).
+     - At the end, check that the Chroma count() equals count_chunks(). Also
+       spot-check a random chunk: its Supabase query_chunks top hit for its own
+       embedding should be itself.
+     - Usage: python -m backend.scripts.migrate_chroma_to_supabase
+
+     6. Dependencies
+
+     Add psycopg[binary], pgvector, and python-dotenv. Keep chromadb only until
+     the migration has run, then remove it. Update the README setup section: set
+     PAPERPRO_DATABASE_URL, and there's no need to run build_library.
+
+     Verification
+
+     1. Apply the schema (run store once or paste schema.sql into the SQL
+        editor). Confirm the chunks table exists in the Table editor.
+     2. Run the migration script. Its printed counts should match the "Chunks in
+        database" number from the earlier build_library run.
+     3. python -m backend.scripts.smoke_test should return sensible top-3
+        results from Supabase.
+     4. pytest backend/tests: everything passes against chunks_test, and the
+        real chunks row count is unchanged afterwards.
+     5. Rerun the migration. No duplicates appear (the count stays the same).
+     6. Optional: temporarily rename data/chroma_db/ and rerun the smoke test to
+        prove nothing still depends on it.
+
+● Let me read the remaining files I'll touch.
+
+  Searched for 1 pattern, read 5 files (ctrl+o to expand)
+
+● PowerShell(.venv\Scripts\python.exe -m pip show psycopg pgvector python-dotenv
+            chromadb 2>$null | Select-String "Name|Version"; Get-ChildItem
+            requirements* -ErrorAction Si…)
+  ⎿  Error: Exit code 103
+
+● PowerShell(& ".venv\Scripts\python.exe" -c "import importlib.util as u;
+            print({m: bool(u.find_spec(m)) for m in
+            ['psycopg','pgvector','dotenv','chromadb']})")
+  ⎿  Error: Exit code 103
+     No Python at '"C:\Users\thath\AppData\Local\Microsoft\WindowsApps\PythonSof
+     twareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe'
+
+● The .venv points at a Python install from another machine
+  (C:\Users\thath\...), so I can't run anything here. I'll write the code now
+  and test it afterward.
+
+● Write(backend\db\schema.sql)
+  ⎿  Wrote 23 lines to backend\db\schema.sql
+       1 -- Vector store schema for Supabase (Postgres + pgvector).
+       2 -- backend/rag/store.py applies this automatically on startup; y
+         ou can also paste it into the SQL editor.
+       3 create extension if not exists vector;
+       4
+       5 create table if not exists chunks (
+       6   id        text primary key,               -- "{paper_id}_{chun
+         k_index}"
+       7   paper_id  text not null,
+       8   title     text,
+     … +15 lines (ctrl+o to expand)
+
+● Write(backend\rag\store.py)
+  ⎿  Added 125 lines, removed 8 lines
+        1 -# Sets up embedding model and Chroma vector database          
+        1 +# Sets up the embedding model and the Supabase (Postgres + pgv
+          +ector) vector store                                           
+        2  import os
+        3  from pathlib import Path
+        4  
+        5 -import chromadb                                               
+        5 +import psycopg                                                
+        6 +from dotenv import load_dotenv                                
+        7 +from pgvector.psycopg import register_vector                  
+        8 +from psycopg import sql                                       
+        9 +from psycopg.types.json import Jsonb                          
+       10  from sentence_transformers import SentenceTransformer
+       11  
+        8 -# Configuration. Path is anchored to the project root so it do
+          -esn't depend on the working directory                         
+       12 +# Configuration. Paths are anchored to the project root so the
+          +y don't depend on the working directory                       
+       13  PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+       10 -CHROMA_PATH = os.environ.get("PAPERPRO_CHROMA_PATH", str(PROJE
+          -CT_ROOT / "data" / "chroma_db"))                              
+       11 -COLLECTION_NAME = "papers"                                    
+       14 +load_dotenv(PROJECT_ROOT / ".env")                            
+       15 +                                                              
+       16 +DATABASE_URL = os.environ.get("PAPERPRO_DATABASE_URL")        
+       17 +TABLE_NAME = os.environ.get("PAPERPRO_TABLE", "chunks")       
+       18  EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+       19 +EMBEDDING_DIM = 384                                           
+       20 +SCHEMA_PATH = PROJECT_ROOT / "backend" / "db" / "schema.sql"  
+       21  
+       14 -# Load model and create Chroma client                         
+       22 +# Metadata keys stored in their own columns; everything else g
+          +oes into the jsonb `metadata` column                          
+       23 +COLUMN_KEYS = ("paper_id", "title", "page", "source", "owner_i
+          +d")                                                           
+       24 +                                                              
+       25 +if not DATABASE_URL:                                          
+       26 +    raise RuntimeError("PAPERPRO_DATABASE_URL is not set. Copy
+          + .env.example to .env and fill it in.")                       
+       27 +                                                              
+       28 +# Load model and connect to the database                      
+       29  embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
+       30  
+       17 -chroma_client = chromadb.PersistentClient(path=CHROMA_PATH)   
+       18 -paper_collection = chroma_client.get_or_create_collection(name
+          -=COLLECTION_NAME)                                             
+       31 +conn = psycopg.connect(DATABASE_URL, autocommit=True, prepare_
+          +threshold=None)                                               
+       32 +conn.execute("create extension if not exists vector")         
+       33 +register_vector(conn)                                         
+       34  
+       35 +_table = sql.Identifier(TABLE_NAME)                           
+       36 +                                                              
+       37 +                                                              
+       38 +# Create the table and indexes if needed (schema.sql, with the
+          + table name swapped in)                                       
+       39 +def _ensure_schema():                                         
+       40 +    ddl = SCHEMA_PATH.read_text(encoding="utf-8")             
+       41 +    statements = [s.strip() for s in ddl.split(";") if s.strip
+          +() and not s.strip().startswith("--")]                        
+       42 +    for statement in statements:                              
+       43 +        # Drop comment lines, then substitute the configured t
+          +able name for "chunks"                                        
+       44 +        lines = [line for line in statement.splitlines() if no
+          +t line.strip().startswith("--")]                              
+       45 +        statement = "\n".join(lines).strip()                  
+       46 +        if not statement or statement.startswith("create exten
+          +sion"):                                                       
+       47 +            continue                                          
+       48 +        statement = statement.replace(" chunks", " {table}").r
+          +eplace("chunks_", TABLE_NAME + "_")                           
+       49 +        conn.execute(sql.SQL(statement).format(table=_table)) 
+       50 +                                                              
+       51 +                                                              
+       52 +_ensure_schema()                                              
+       53 +                                                              
+       54 +                                                              
+       55  # Turn list of strings into a list of vectors
+       56  def embed_texts(texts):
+       57      vectors = embedding_model.encode(texts, normalize_embeddin
+           gs=True)
+       58      return vectors.tolist()
+       59 +                                                              
+       60 +                                                              
+       61 +def _split_metadata(metadata):                                
+       62 +    columns = {key: metadata.get(key) for key in COLUMN_KEYS} 
+       63 +    columns["owner_id"] = columns["owner_id"] or "public"     
+       64 +    extra = {key: value for key, value in metadata.items() if 
+          +key not in COLUMN_KEYS}                                       
+       65 +    return columns, extra                                     
+       66 +                                                              
+       67 +                                                              
+       68 +def _row_to_dict(row):                                        
+       69 +    chunk_id, paper_id, title, page, source, owner_id, content
+          +, extra, *rest = row                                          
+       70 +    result = {                                                
+       71 +        "id": chunk_id,                                       
+       72 +        "content": content,                                   
+       73 +        "metadata": {                                         
+       74 +            "paper_id": paper_id, "title": title, "page": page
+          +,                                                             
+       75 +            "source": source, "owner_id": owner_id, **(extra o
+          +r {}),                                                        
+       76 +        },                                                    
+       77 +    }                                                         
+       78 +    if rest:                                                  
+       79 +        result["distance"] = rest[0]                          
+       80 +    return result                                             
+       81 +                                                              
+       82 +                                                              
+       83 +_SELECT_COLUMNS = sql.SQL("id, paper_id, title, page, source, 
+          +owner_id, content, metadata")                                 
+       84 +                                                              
+       85 +                                                              
+       86 +# Insert chunks. Existing IDs are skipped, so re-running is sa
+          +fe                                                            
+       87 +def add_chunks(ids, texts, metadatas, embeddings):            
+       88 +    rows = []                                                 
+       89 +    for chunk_id, text, metadata, embedding in zip(ids, texts,
+          + metadatas, embeddings):                                      
+       90 +        columns, extra = _split_metadata(metadata or {})      
+       91 +        rows.append((                                         
+       92 +            chunk_id, columns["paper_id"], columns["title"], c
+          +olumns["page"],                                               
+       93 +            columns["source"] or "library", columns["owner_id"
+          +], text,                                                      
+       94 +            [float(x) for x in embedding], Jsonb(extra),      
+       95 +        ))                                                    
+       96 +    query = sql.SQL(                                          
+       97 +        "insert into {table} (id, paper_id, title, page, sourc
+          +e, owner_id, content, embedding, metadata) "                  
+       98 +        "values (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s) o
+          +n conflict (id) do nothing"                                   
+       99 +    ).format(table=_table)                                    
+      100 +    with conn.transaction(), conn.cursor() as cursor:         
+      101 +        cursor.executemany(query, rows)                       
+      102 +                                                              
+      103 +                                                              
+      104 +def paper_exists(paper_id):                                   
+      105 +    query = sql.SQL("select 1 from {table} where paper_id = %s
+          + limit 1").format(table=_table)                               
+      106 +    return conn.execute(query, (paper_id,)).fetchone() is not 
+          +None                                                          
+      107 +                                                              
+      108 +                                                              
+      109 +def count_chunks():                                           
+      110 +    return conn.execute(sql.SQL("select count(*) from {table}"
+          +).format(table=_table)).fetchone()[0]                         
+      111 +                                                              
+      112 +                                                              
+      113 +def get_chunks(paper_id):                                     
+      114 +    query = sql.SQL("select {cols} from {table} where paper_id
+          + = %s order by id").format(                                   
+      115 +        cols=_SELECT_COLUMNS, table=_table)                   
+      116 +    return [_row_to_dict(row) for row in conn.execute(query, (
+          +paper_id,)).fetchall()]                                       
+      117 +                                                              
+      118 +                                                              
+      119 +# Nearest chunks by cosine distance. owner_ids=None searches e
+          +very owner                                                    
+      120 +def query_chunks(query_embedding, n_results=5, owner_ids=("pub
+          +lic",)):                                                      
+      121 +    vector = [float(x) for x in query_embedding]              
+      122 +    where = sql.SQL("")                                       
+      123 +    params = [vector]                                         
+      124 +    if owner_ids is not None:                                 
+      125 +        where = sql.SQL("where owner_id = any(%s)")           
+      126 +        params.append(list(owner_ids))                        
+      127 +    params.append(n_results)                                  
+      128 +    query = sql.SQL(                                          
+      129 +        "select {cols}, embedding <=> %s::vector as distance f
+          +rom {table} {where} "                                         
+      130 +        "order by distance limit %s"                          
+      131 +    ).format(cols=_SELECT_COLUMNS, table=_table, where=where) 
+      132 +    return [_row_to_dict(row) for row in conn.execute(query, p
+          +arams).fetchall()]                                            
+      133 +                                                              
+      134 +                                                              
+      135 +def delete_paper(paper_id):                                   
+      136 +    conn.execute(sql.SQL("delete from {table} where paper_id =
+          + %s").format(table=_table), (paper_id,))                      
+      137 +                                                              
+      138 +                                                              
+      139 +def delete_all():                                             
+      140 +    conn.execute(sql.SQL("delete from {table}").format(table=_
+          +table))                                                       
+
+● Parsing schema.sql with string replacement is fragile. The '{}' jsonb default
+  would also break sql.SQL.format. I'll define the DDL inline instead.
+
+● Update(backend\rag\store.py)
+  ⎿  Added 19 lines, removed 10 lines
+      35  _table = sql.Identifier(TABLE_NAME)
+      36  
+      37  
+      38 -# Create the table and indexes if needed (schema.sql, with the 
+         -table name swapped in)                                         
+      38 +# Create the table and indexes if needed. Mirrors backend/db/sc
+         +hema.sql, with a configurable table name                       
+      39  def _ensure_schema():
+      40 -    ddl = SCHEMA_PATH.read_text(encoding="utf-8")              
+      41 -    statements = [s.strip() for s in ddl.split(";") if s.strip(
+         -) and not s.strip().startswith("--")]                          
+      40 +    def index(suffix):                                         
+      41 +        return sql.Identifier(f"{TABLE_NAME}_{suffix}")        
+      42 +                                                               
+      43 +    statements = [                                             
+      44 +        sql.SQL(                                               
+      45 +            "create table if not exists {table} ("             
+      46 +            " id text primary key, paper_id text not null, titl
+         +e text, page int,"                                             
+      47 +            " source text not null, owner_id text not null defa
+         +ult 'public',"                                                 
+      48 +            " content text not null, embedding vector({dim}) no
+         +t null,"                                                       
+      49 +            " metadata jsonb not null default '{{}}'::jsonb)"  
+      50 +        ).format(table=_table, dim=sql.Literal(EMBEDDING_DIM)),
+      51 +        sql.SQL("create index if not exists {i} on {table} (pap
+         +er_id)").format(i=index("paper_id_idx"), table=_table),        
+      52 +        sql.SQL("create index if not exists {i} on {table} (own
+         +er_id)").format(i=index("owner_idx"), table=_table),           
+      53 +        sql.SQL("create index if not exists {i} on {table} usin
+         +g hnsw (embedding vector_cosine_ops)").format(                 
+      54 +            i=index("embedding_idx"), table=_table),           
+      55 +        sql.SQL("alter table {table} enable row level security"
+         +).format(table=_table),                                        
+      56 +    ]                                                          
+      57      for statement in statements:
+      43 -        # Drop comment lines, then substitute the configured ta
+         -ble name for "chunks"                                          
+      44 -        lines = [line for line in statement.splitlines() if not
+         - line.strip().startswith("--")]                                
+      45 -        statement = "\n".join(lines).strip()                   
+      46 -        if not statement or statement.startswith("create extens
+         -ion"):                                                         
+      47 -            continue                                           
+      48 -        statement = statement.replace(" chunks", " {table}").re
+         -place("chunks_", TABLE_NAME + "_")                             
+      49 -        conn.execute(sql.SQL(statement).format(table=_table))  
+      58 +        conn.execute(statement)                                
+      59  
+      60  
+      61  _ensure_schema()
+
+● Update(backend\rag\store.py)
+  ⎿  Removed 1 line
+      17  TABLE_NAME = os.environ.get("PAPERPRO_TABLE", "chunks")
+      18  EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+      19  EMBEDDING_DIM = 384
+      20 -SCHEMA_PATH = PROJECT_ROOT / "backend" / "db" / "schema.sql"   
+      20  
+      21  # Metadata keys stored in their own columns; everything else go
+          es into the jsonb `metadata` column
+      22  COLUMN_KEYS = ("paper_id", "title", "page", "source", "owner_id
+          ")
+
+● Next I'll switch the vector parameters to numpy arrays so register_vector
+  adapts them natively.
+
+● Update(backend\rag\store.py)
+  ⎿  Added 1 line, removed 1 line
+       99          rows.append((
+      100              chunk_id, columns["paper_id"], columns["title"], c
+           olumns["page"],
+      101              columns["source"] or "library", columns["owner_id"
+           ], text,
+      102 -            [float(x) for x in embedding], Jsonb(extra),      
+      102 +            np.asarray(embedding, dtype=np.float32), Jsonb(ext
+          +ra),                                                          
+      103          ))
+      104      query = sql.SQL(
+      105          "insert into {table} (id, paper_id, title, page, sourc
+           e, owner_id, content, embedding, metadata) "
+
+● Update(backend\rag\store.py)
+  ⎿  Added 1 line, removed 1 line
+      126  
+      127  # Nearest chunks by cosine distance. owner_ids=None searches e
+           very owner
+      128  def query_chunks(query_embedding, n_results=5, owner_ids=("pub
+           lic",)):
+      129 -    vector = [float(x) for x in query_embedding]              
+      129 +    vector = np.asarray(query_embedding, dtype=np.float32)    
+      130      where = sql.SQL("")
+      131      params = [vector]
+      132      if owner_ids is not None:
+
+● Update(backend\rag\store.py)
+  ⎿  Added 1 line
+      2  import os
+      3  from pathlib import Path
+      4  
+      5 +import numpy as np                                              
+      6  import psycopg
+      7  from dotenv import load_dotenv
+      8  from pgvector.psycopg import register_vector
+
+● Update(backend\rag\ingest.py)
+  ⎿  Added 1 line, removed 1 line
+       4  import pymupdf
+       5  from langchain_text_splitters import RecursiveCharacterTextSpli
+          tter
+       6  
+       7 -from backend.rag.store import paper_collection, embed_texts    
+       7 +from backend.rag.store import add_chunks, embed_texts, paper_ex
+         +ists                                                           
+       8  
+       9  # Configuration
+      10  CHUNK_SIZE = 1000           # Num chars per chunk
+
+● Update(backend\rag\ingest.py)  ⎿  Added 1 line, removed 2 lines
+      26  
+      27  # Check whether any chunks with this paper ID are already store
+          d
+      28  def is_already_ingested(paper_id):
+      29 -    existing = paper_collection.get(where={"paper_id": paper_id
+         -}, limit=1)                                                    
+      30 -    return len(existing["ids"]) > 0                            
+      29 +    return paper_exists(paper_id)                              
+      30  
+      31  
+      32  # Open PDF and split each page into chunks. Returns (page_numbe
+          r, chunk_text) pairs
+
+● Update(backend\rag\ingest.py)
+  ⎿  Added 1 line, removed 1 line
+      61          print(f"Skipping '{title}' (no extractable text)")
+      62          return None
+      63  
+      64 -    # Build the three lists Chroma expects: IDs, texts, and met
+         -adata                                                          
+      64 +    # Build parallel lists of IDs, texts, and metadata         
+      65      chunk_ids = []
+      66      chunk_texts = []
+      67      chunk_metadata = []
+
+● Update(backend\rag\ingest.py)
+  ⎿  Added 1 line, removed 6 lines
+      80  
+      81      # Embed all chunks in one batch
+      82      chunk_vectors = embed_texts(chunk_texts)
+      83 -    paper_collection.add(                                      
+      84 -        ids=chunk_ids,                                         
+      85 -        documents=chunk_texts,                                 
+      86 -        metadatas=chunk_metadata,                              
+      87 -        embeddings=chunk_vectors,                              
+      88 -    )                                                          
+      83 +    add_chunks(chunk_ids, chunk_texts, chunk_metadata, chunk_ve
+         +ctors)                                                         
+      84  
+      85      print(f"Ingested '{title}': {len(chunk_ids)} chunks")
+      86      return paper_id
+      87   No newline at end of file
+
+● Update(backend\rag\build_library.py)
+  ⎿  Added 2 lines, removed 2 lines
+       93                  papers_per_field[field] += 1
+       94  
+       95      # Imported here so --dry-run stays fast
+       96 -    from backend.rag.store import paper_collection            
+       96 +    from backend.rag.store import count_chunks                
+       97  
+       98      print("\n--- Summary ---")
+       99      for field, count in sorted(papers_per_field.items()):
+      100          print(f"{field:25} {count}")
+      101      print(f"Papers: {sum(papers_per_field.values())}, failures
+           : {len(failures)}")
+      102 -    print(f"Chunks in database: {paper_collection.count()}")  
+      102 +    print(f"Chunks in database: {count_chunks()}")            
+      103  
+      104  
+      105  if __name__ == "__main__":
+
+● Update(backend\scripts\smoke_test.py)
+  ⎿  Added 1 line, removed 1 line
+      1  # End-to-end check: download a few papers, ingest them, then sea
+         rch using each paper's own abstract
+      2  # and confirm the top hit comes from that paper. Run from projec
+         t root: python -m backend.scripts.smoke_test
+      3  from backend.rag.ingest import ingest_pdf
+      4 -from backend.rag.store import paper_collection, embed_texts     
+      4 +from backend.rag.store import count_chunks, embed_texts, query_c
+        +hunks                                                           
+      5  from backend.scripts.download_papers import download_papers
+      6  
+      7  QUERY = "retrieval augmented generation"
+
+● Update(backend\scripts\smoke_test.py)
+  ⎿  Added 1 line, removed 1 line
+      14  for paper in papers:
+      15      paper_ids[paper["arxiv_id"]] = ingest_pdf(paper["pdf_path"]
+          , paper["title"])
+      16  
+      17 -print(f"\nCollection now holds {paper_collection.count()} chunk
+         -s")                                                            
+      17 +print(f"\nDatabase now holds {count_chunks()} chunks")         
+      18  
+      19  passed = 0
+      20  for paper in papers:
+
+● Update(backend\scripts\smoke_test.py)
+  ⎿  Added 2 lines, removed 2 lines
+      20  for paper in papers:
+      21      # Use the first ~300 chars of the abstract as a natural-lan
+          guage query
+      22      question = paper["abstract"][:300]
+      23 -    result = paper_collection.query(query_embeddings=embed_text
+         -s([question]), n_results=3)                                    
+      24 -    top_ids = [metadata["paper_id"] for metadata in result["met
+         -adatas"][0]]                                                   
+      23 +    results = query_chunks(embed_texts([question])[0], n_result
+         +s=3)                                                           
+      24 +    top_ids = [chunk["metadata"]["paper_id"] for chunk in resul
+         +ts]                                                            
+      25      expected = paper_ids[paper["arxiv_id"]]
+      26      ok = top_ids[0] == expected
+      27      passed += ok
+
+● Write(backend\tests\conftest.py)
+  ⎿  Added 3 lines, removed 4 lines
+      1  import os
+      2 -import tempfile                                                 
+      2  
+      4 -# store.py opens the Chroma DB at import time, so point it at a 
+        -throwaway                                                       
+      5 -# directory before anything imports it                          
+      6 -os.environ["PAPERPRO_CHROMA_PATH"] = tempfile.mkdtemp(prefix="pa
+        -perpro_test_chroma_")                                           
+      3 +# store.py connects at import time, so point it at a separate te
+        +st table before anything imports it.                            
+      4 +# Tests wipe this table; they never touch the real `chunks` tabl
+        +e.                                                              
+      5 +os.environ["PAPERPRO_TABLE"] = "chunks_test"                    
+
+● Those diagnostics came from the intermediate state; later edits replaced both
+  uses. Now the tests:
+
+● Update(backend\tests\test_ingest.py)
+  ⎿  Added 1 line, removed 1 line
+      3  import pytest
+      4  
+      5  from backend.rag import ingest
+      6 -from backend.rag.store import paper_collection, embed_texts, CHR
+        -OMA_PATH                                                        
+      6 +from backend.rag.store import TABLE_NAME, count_chunks, delete_a
+        +ll, embed_texts, get_chunks, query_chunks                       
+      7  
+      8  
+      9  def make_pdf(path, pages):
+
+● Update(backend\tests\test_ingest.py)
+  ⎿  Added 3 lines, removed 5 lines
+      22  
+      23  @pytest.fixture(autouse=True)
+      24  def clean_collection():
+      25 -    existing = paper_collection.get()["ids"]                   
+      26 -    if existing:                                               
+      27 -        paper_collection.delete(ids=existing)                  
+      25 +    delete_all()                                               
+      26      yield
+      27  
+      28  
+      31 -def test_uses_temp_database():                                 
+      32 -    assert "paperpro_test_chroma_" in CHROMA_PATH              
+      29 +def test_uses_test_table():                                    
+      30 +    assert TABLE_NAME == "chunks_test"                         
+      31  
+      32  
+      33  def test_make_paper_id_is_deterministic_and_content_based(tmp_p
+          ath):
+
+● Update(backend\tests\test_ingest.py)
+  ⎿  Added 3 lines, removed 3 lines
+      64  
+      65      paper_id = ingest.ingest_pdf(pdf, "Cats and Dogs", source="
+          upload", owner_id="u1")
+      66  
+      67 -    assert paper_collection.count() == expected                
+      68 -    stored = paper_collection.get(where={"paper_id": paper_id})
+      69 -    for metadata in stored["metadatas"]:                       
+      67 +    assert count_chunks() == expected                          
+      68 +    for chunk in get_chunks(paper_id):                         
+      69 +        metadata = chunk["metadata"]                           
+      70          assert metadata["title"] == "Cats and Dogs"
+      71          assert metadata["source"] == "upload"
+      72          assert metadata["owner_id"] == "u1"
+
+● Update(backend\tests\test_ingest.py)
+  ⎿  Added 2 lines, removed 2 lines
+      76  def test_ingest_twice_is_skipped(tmp_path):
+      77      pdf = make_pdf(tmp_path / "p.pdf", [long_text("cats")])
+      78      ingest.ingest_pdf(pdf, "Cats")
+      79 -    count = paper_collection.count()                           
+      79 +    count = count_chunks()                                     
+      80  
+      81      ingest.ingest_pdf(pdf, "Cats again, different title")
+      82  
+      83 -    assert paper_collection.count() == count                   
+      83 +    assert count_chunks() == count                             
+      84  
+      85  
+      86  def test_pdf_without_text_does_not_crash(tmp_path):
+
+● Update(backend\tests\test_ingest.py)
+  ⎿  Added 1 line, removed 1 line
+      86  def test_pdf_without_text_does_not_crash(tmp_path):
+      87      pdf = make_pdf(tmp_path / "blank.pdf", [""])
+      88      assert ingest.ingest_pdf(pdf, "Blank") is None
+      89 -    assert paper_collection.count() == 0                       
+      89 +    assert count_chunks() == 0                                 
+      90  
+      91  
+      92  def test_embeddings_shape_and_similarity():
+
+● Update(backend\tests\test_ingest.py)
+  ⎿  Added 10 lines, removed 3 lines
+      105      cats = ingest.ingest_pdf(make_pdf(tmp_path / "c.pdf", [lon
+           g_text("feline cats and whiskers")]), "Cats")
+      106      finance = ingest.ingest_pdf(make_pdf(tmp_path / "f.pdf", [
+           long_text("stock market investing")]), "Finance")
+      107  
+      108 -    result = paper_collection.query(query_embeddings=embed_tex
+          -ts(["stock market investing"]), n_results=1)                  
+      108 +    top = query_chunks(embed_texts(["stock market investing"])
+          +[0], n_results=1)[0]                                          
+      109  
+      110 -    assert result["metadatas"][0][0]["paper_id"] == finance   
+      111 -    assert result["metadatas"][0][0]["paper_id"] != cats      
+      110 +    assert top["metadata"]["paper_id"] == finance             
+      111 +    assert top["metadata"]["paper_id"] != cats                
+      112 +                                                              
+      113 +                                                              
+      114 +def test_query_filters_by_owner(tmp_path):                    
+      115 +    ingest.ingest_pdf(make_pdf(tmp_path / "u.pdf", [long_text(
+          +"private notes")]), "Mine", source="upload", owner_id="u1")   
+      116 +                                                              
+      117 +    assert query_chunks(embed_texts(["private notes"])[0], own
+          +er_ids=("public",)) == []                                     
+      118 +    assert query_chunks(embed_texts(["private notes"])[0], own
+          +er_ids=("u1",))                                               
+
+● Update(backend\tests\test_build_library.py)
+  ⎿  Added 1 line, removed 1 line
+      38  def test_extra_metadata_is_stored(tmp_path):
+      39      import pymupdf
+      40      from backend.rag import ingest
+      41 -    from backend.rag.store import paper_collection             
+      41 +    from backend.rag.store import delete_paper, get_chunks     
+      42  
+      43      document = pymupdf.open()
+      44      page = document.new_page()
+
+● Update(backend\tests\test_build_library.py)
+  ⎿  Added 2 lines, removed 2 lines
+      48  
+      49      paper_id = ingest.ingest_pdf(str(pdf), "Galaxies", extra_me
+          tadata={"field": "Astrophysics", "year": 2024})
+      50  
+      51 -    metadata = paper_collection.get(where={"paper_id": paper_id
+         -}, limit=1)["metadatas"][0]                                    
+      51 +    metadata = get_chunks(paper_id)[0]["metadata"]             
+      52      assert metadata["field"] == "Astrophysics" and metadata["ye
+          ar"] == 2024
+      53 -    paper_collection.delete(where={"paper_id": paper_id})      
+      53 +    delete_paper(paper_id)                                     
+
+● Now the migration script, .env.example, and README:
+
+● Write(backend\scripts\migrate_chroma_to_supabase.py)
+  ⎿  Wrote 47 lines to backend\scripts\migrate_chroma_to_supabase.py
+       1 # One-time copy of the local Chroma DB (data/chroma_db) into Sup
+         abase. No re-embedding.
+       2 # Safe to re-run: chunks whose IDs already exist are skipped.
+       3 # Usage (from project root): python -m backend.scripts.migrate_c
+         hroma_to_supabase [--chroma-path PATH]
+       4 import argparse
+       5 import random
+       6 from pathlib import Path
+       7
+       8 import chromadb
+     … +39 lines (ctrl+o to expand)
+
+● Write(.env.example)
+  ⎿  Wrote 5 lines to .env.example
+      1 # Supabase → Project Settings → Database → Connection string → "S
+        ession pooler" (port 5432)
+      2 PAPERPRO_DATABASE_URL=postgresql://postgres.<project-ref>:<passwo
+        rd>@aws-0-<region>.pooler.supabase.com:5432/postgres
+      3
+      4 # Optional: table name (tests override this to chunks_test)
+      5 # PAPERPRO_TABLE=chunks
+
+● Write(README.md)
+  ⎿  Added 10 lines
+       1  # Paper-Pro
+       2  RAG-powered AI assistant for exploring and querying scholarly p
+          apers.
+       3 +                                                               
+       4 +## Setup                                                       
+       5 +1. `pip install -r requirements.txt`                           
+       6 +2. Copy `.env.example` to `.env` and set `PAPERPRO_DATABASE_URL
+         +` to the Supabase Session pooler connection string.            
+       7 +3. The paper library's vectors are stored in Supabase (Postgres
+         + + pgvector), so you don't need to run `build_library` or re-em
+         +bed anything. The `chunks` table is created automatically the f
+         +irst time `backend.rag.store` is imported. Its schema is in [ba
+         +ckend/db/schema.sql](backend/db/schema.sql).                   
+       8 +                                                               
+       9 +## Maintainer scripts                                          
+      10 +- `python -m backend.rag.build_library`: samples arXiv, then do
+         +wnloads and embeds papers into Supabase.                       
+      11 +- `python -m backend.scripts.migrate_chroma_to_supabase`: one-t
+         +ime copy of an old local Chroma DB (`data/chroma_db`) into Supa
+         +base.                                                          
+      12 +- `pytest backend/tests`: runs against a separate `chunks_test`
+         + table.                                                        
+
+● Write(requirements.txt)  ⎿  Wrote 11 lines to requirements.txt
+       1 arxiv
+       2 chromadb  # only needed for backend/scripts/migrate_chroma_to_su
+         pabase.py; remove after migrating
+       3 langchain-text-splitters
+       4 numpy
+       5 pgvector
+       6 psycopg[binary]
+       7 pymupdf
+       8 pytest
+       9 python-dotenv
+     … +2 lines (ctrl+o to expand)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The code to run on Supabase is written, but I couldn't run any of it. Your
+  .venv points to a Python install on another machine (C:\Users\thath\...), so
+  the tests, the migration and the smoke test are all untested.
+
+  How it works: Supabase is Postgres with the pgvector extension, which stores
+  vectors. The migration script reads the vectors already saved in your local
+  Chroma DB and copies them into a Supabase table, so nothing gets re-embedded.
+  After that, your backend connects to Supabase with a private connection
+  string. Nobody needs the chroma_db folder or has to run build_library.
+
+  What changed:
+  - backend/rag/store.py: now connects to Supabase instead of Chroma. It creates
+    the chunks table and its indexes on first import, and provides add_chunks,
+    paper_exists, count_chunks, get_chunks, query_chunks, delete_paper and
+    delete_all. query_chunks only searches owner_id="public" chunks unless you
+    pass other owners (or owner_ids=None for all), so user uploads stay separate
+    from the library.
+  - backend/scripts/migrate_chroma_to_supabase.py: the one-time copy. It's safe
+    to re-run without creating duplicates. At the end it checks that the
+    Supabase count is not below Chroma's and that one random chunk finds itself
+    as the top search hit.
+  - backend/db/schema.sql: the table definition, for reference or to paste into
+    Supabase's SQL editor. Row-level security is on with no policies, so the
+    table can't be read through Supabase's public API.
+  - Other files: ingest.py (backend/rag/ingest.py), build_library.py
+    (backend/rag/build_library.py), smoke_test.py
+    (backend/scripts/smoke_test.py) and both test files now use the new
+    functions. Tests run against a separate chunks_test table, so they never
+    wipe the real one. I added a test that user uploads don't show up in library
+    searches.
+  - New files: .env.example and requirements.txt, and I updated the README
+    (README.md).
+
+  What you need to do:
+  1. Create a Supabase project. Under Database → Extensions, enable vector.
+  2. Copy the Session pooler connection string (port 5432) into a new .env file
+     as PAPERPRO_DATABASE_URL=.... The direct connection doesn't work on
+     IPv4-only networks on the free tier. .env is already gitignored.
+  3. Rebuild the venv on this machine: py -m venv .venv --clear, then
+     .venv\Scripts\pip install -r requirements.txt.
+  4. Run python -m backend.scripts.migrate_chroma_to_supabase. The count it
+     prints should match the "Chunks in database" number from your build_library
+     run.
+  5. Run python -m backend.scripts.smoke_test, then pytest backend/tests. Note
+     that the smoke test also downloads 4 papers and adds them to the real
+     library table.
+
+  Once the migration has worked, you can remove chromadb from requirements.txt
+  and delete data/chroma_db/.
+
+> <ide_opened_file>The user opened the file c:\Users\tus23774\OneDrive - Temple
+  University\Data Science Projects\Paper Pro\backend\rag\store.py in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+> Can you explain what the different types of metadata are? Why do we need to
+  select specific column keys? WHat does the jsonb "metadata" column look like
+
+● A chunk's metadata comes in two groups, and they're stored differently.
+
+  Two kinds of metadata
+
+  1. Core metadata (present on every chunk). ingest.py:73-79
+  (backend/rag/ingest.py#L73-L79) adds these every time it ingests a PDF:
+
+  ┌──────────┬────────────────────┬─────────────────────────────────────────┐
+  │   Key    │      Example       │                 Purpose                 │
+  ├──────────┼────────────────────┼─────────────────────────────────────────┤
+  │          │                    │ First 12 characters of the PDF's        │
+  │ paper_id │ "a3f9c2e1b7d4"     │ SHA-256 hash. Identifies the paper and  │
+  │          │                    │ prevents ingesting it twice.            │
+  ├──────────┼────────────────────┼─────────────────────────────────────────┤
+  │ title    │ "Attention Is All  │ Shown when citing an answer.            │
+  │          │ You Need"          │                                         │
+  ├──────────┼────────────────────┼─────────────────────────────────────────┤
+  │ page     │ 4                  │ Page the chunk came from, used for      │
+  │          │                    │ citations.                              │
+  ├──────────┼────────────────────┼─────────────────────────────────────────┤
+  │          │ "library" or       │ Whether the chunk is part of the        │
+  │ source   │ "upload"           │ prebuilt library or something a user    │
+  │          │                    │ uploaded.                               │
+  ├──────────┼────────────────────┼─────────────────────────────────────────┤
+  │ owner_id │ "public" or a user │ Who is allowed to search this chunk.    │
+  │          │  ID                │                                         │
+  └──────────┴────────────────────┴─────────────────────────────────────────┘
+
+  2. Extra metadata (varies by source). This is whatever the caller passes in
+  extra_metadata. At the moment only build_library.py:81-86
+  (backend/rag/build_library.py#L81-L86) passes any:
+
+  ┌──────────┬────────────────────┐
+  │   Key    │      Example       │
+  ├──────────┼────────────────────┤
+  │ arxiv_id │ "2506.06962"       │
+  ├──────────┼────────────────────┤
+  │ field    │ "Computer Science" │
+  ├──────────┼────────────────────┤
+  │ category │ "cs.CL"            │
+  ├──────────┼────────────────────┤
+  │ year     │ 2024               │
+  └──────────┴────────────────────┘
+
+  User uploads have none of these keys, and later sources might bring different
+  ones (DOI, authors, journal).
+
+  Why some keys get their own columns
+
+  Chroma kept everything in one flat dict per chunk. Postgres lets you choose a
+  structure, and the core keys get real columns (store.py COLUMN_KEYS
+  (backend/rag/store.py)) for three reasons:
+
+  1. Fast filtering with indexes. Two queries run all the time:
+     - paper_exists checks where paper_id = ... on every ingest.
+     - query_chunks checks where owner_id = any(...) on every search.
+
+     Both columns have B-tree indexes, so these lookups stay fast as the table
+     grows.
+  2. The database enforces correctness. source and paper_id are not null, page
+     must be an int, and owner_id defaults to 'public'. A chunk without an owner
+     can't slip in and accidentally be searchable by everyone.
+  3. Simpler SQL. Writing where owner_id = 'u1' is easier than where
+     metadata->>'owner_id' = 'u1'.
+
+  Being honest about it: title and page aren't filtered on today. They're
+  columns because every chunk has them and they're likely to be displayed or
+  sorted. They could just as easily have gone into jsonb.
+
+  Why the rest goes into jsonb
+
+  jsonb is Postgres's binary JSON type. It suits keys that differ from row to
+  row:
+  - A library paper has arxiv_id and field, and an upload doesn't. You don't
+    need a set of mostly-empty columns.
+  - Adding a new key later (say authors) needs no schema change. You just
+    include it in extra_metadata.
+
+  What a stored row looks like
+
+  Library chunk
+
+  ┌───────────┬──────────────────────────────────────────────────────────────┐
+  │  Column   │                            Value                             │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ id        │ a3f9c2e1b7d4_17                                              │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ paper_id  │ a3f9c2e1b7d4                                                 │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ title     │ Sparse Attention for Long Documents                          │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ page      │ 4                                                            │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ source    │ library                                                      │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ owner_id  │ public                                                       │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ content   │ "...we observe that sparse attention patterns..."            │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ embedding │ [0.021, -0.113, ...] (384 floats)                            │
+  ├───────────┼──────────────────────────────────────────────────────────────┤
+  │ metadata  │ {"arxiv_id": "2506.06962", "field": "Computer Science",      │
+  │           │ "category": "cs.CL", "year": 2024}                           │
+  └───────────┴──────────────────────────────────────────────────────────────┘
+
+  User upload chunk
+
+  ┌──────────┬────────┐
+  │  Column  │ Value  │
+  ├──────────┼────────┤
+  │ source   │ upload │
+  ├──────────┼────────┤
+  │ owner_id │ u1     │
+  ├──────────┼────────┤
+  │ metadata │ {}     │
+  └──────────┴────────┘
+
+  Reading it back
+
+  _row_to_dict in store.py (backend/rag/store.py) merges the columns and the
+  jsonb back into one flat dict. The rest of the code sees the same shape Chroma
+  used to return:
+
+  {"id": "a3f9c2e1b7d4_17",
+   "content": "...",
+   "metadata": {"paper_id": "a3f9c2e1b7d4", "title": "...", "page": 4,
+                "source": "library", "owner_id": "public",
+                "arxiv_id": "2506.06962", "field": "Computer Science",
+                "category": "cs.CL", "year": 2024},
+   "distance": 0.18}   # only included in query_chunks results
+
+  You can still filter on jsonb keys if you need to, for example where
+  metadata->>'field' = 'Physics'. If that turns out to be a common filter, such
+  as a "search only Physics papers" feature, you can either move field into its
+  own column or add a GIN index on metadata.
+
+> <ide_opened_file>The user opened the file c:\Users\tus23774\OneDrive - Temple
+  University\Data Science Projects\Paper Pro\.env in the IDE. This may or may
+  not be related to the current task.</ide_opened_file>
+
+> can you verify this is correctly percent encoded
+
+  Read 1 file (ctrl+o to expand)
+
+● No, it isn't encoded. The password contains (&@), and the @ breaks the URL.
+
+  A connection URL is read as user:password@host. Because your password has its
+  own @, the parser splits at the wrong place and treats )@aws-1-us-west-2... as
+  the host, so the connection will fail.
+
+  The fix is to percent-encode the special characters in the password:
+
+  ┌───────────┬─────────┐
+  │ Character │ Encoded │
+  ├───────────┼─────────┤
+  │ (         │ %28     │
+  ├───────────┼─────────┤
+  │ &         │ %26     │
+  ├───────────┼─────────┤
+  │ @         │ %40     │
+  ├───────────┼─────────┤
+  │ )         │ %29     │
+  └───────────┴─────────┘
+
+  Only the @ is strictly required. Encoding all four is safest.
+
+  Line 2 of your .env should then be:
+
+  PAPERPRO_DATABASE_URL=postgresql://postgres.ivtdzbtfltbkahxvfvrj:Np199204%28%2
+  6%40%29@aws-1-us-west-2.pooler.supabase.com:5432/postgres
+
+  The rest of the URL is correct: the postgres.<project-ref> username, host,
+  port 5432 for the session pooler, and the postgres database name.
+
+  To check the parsing yourself without connecting:
+
+  python -c "from urllib.parse import urlsplit;
+  u=urlsplit(open('.env').read().split('PAPERPRO_DATABASE_URL=')[1].split()[0]);
+  print(u.username, u.hostname, u.port)"
+
+  It should print postgres.ivtdzbtfltbkahxvfvrj
+  aws-1-us-west-2.pooler.supabase.com 5432.
+
+  I'm in plan mode, so I didn't change the file. Make the edit yourself or let
+  me know to apply it.
+
+> <ide_opened_file>The user opened the file c:\Users\tus23774\OneDrive - Temple
+  University\Data Science Projects\Paper Pro\.env in the IDE. This may or may
+  not be related to the current task.</ide_opened_file>
+
+> it says no python found, how cna i install python to the specific location
+  the venv is looking?
+
+  No Python at '"C:\Users\thath\AppData\Local\Microsoft\WindowsApps\PythonSoftw
+  areFoundation.Python.3.12_qbz5n2kfra8p0\python.exe'
+
+● PowerShell(py -0p; Get-Command python -All -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty Source; Get-Content .venv\pyvenv.cfg)
+  ⎿    *               c:\Users\tus23774\OneDrive - Temple University\Data
+     Science Projects\Paper Pro\.venv\Scripts\python.exe
+      -V:3.14[-64]     C:\Users\tus23774\AppData\Local\Python\pythoncore-3.
+     … +13 lines (ctrl+o to expand)
+
+● Don't install Python at that path. It's inside another Windows user's profile
+  (C:\Users\thath\...), and you're logged in as tus23774. The venv was built on
+  that other machine and reached this one through OneDrive sync. A venv isn't
+  portable: it hard-codes the path of the Python that created it. The fix is to
+  rebuild the venv here.
+
+  You already have Python 3.14 and uv installed on this machine. The old venv
+  used Python 3.12, so the simplest route is to use 3.12 again. Some heavy
+  dependencies like torch (pulled in by sentence-transformers) and chromadb tend
+  to get wheels for new Python versions late, so 3.14 may not install cleanly.
+
+  From the project root:
+
+  uv python install 3.12
+  Remove-Item -Recurse -Force .venv
+  uv venv --python 3.12 .venv
+  .venv\Scripts\activate
+  uv pip install -r requirements.txt
+
+  Without uv, the equivalent is to install Python 3.12 from python.org or with
+  winget install Python.Python.3.12, then run py -3.12 -m venv .venv --clear and
+  .venv\Scripts\pip install -r requirements.txt.
+
+  Then check that it works:
+
+  python -c "import psycopg, pgvector, chromadb, sentence_transformers;
+  print('ok')"
+
+  This will happen again: the .venv lives inside OneDrive, so every machine that
+  syncs the folder will overwrite the other's venv. Two ways to avoid that:
+  - Mark .venv as local-only: right-click it → "Free up space" doesn't help
+    here, so the reliable fix is the next option.
+  - Keep the venv outside OneDrive: for example, run uv venv C:\venvs\paperpro
+    --python 3.12 and activate it from there. Each machine then has its own
+    venv, and requirements.txt keeps them in sync. .venv/ is already in your
+    .gitignore, so git isn't affected either way.
+
+  I'm still in plan mode, so I haven't run any of these. Tell me if you want me
+  to.

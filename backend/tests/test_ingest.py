@@ -3,7 +3,7 @@ import pymupdf
 import pytest
 
 from backend.rag import ingest
-from backend.rag.store import TABLE_NAME, count_chunks, delete_all, embed_texts, get_chunks, query_chunks
+from backend.rag.store import TABLE_NAME, add_chunks, count_chunks, delete_all, embed_texts, get_chunks, query_chunks
 
 
 def make_pdf(path, pages):
@@ -116,3 +116,11 @@ def test_query_filters_by_owner(tmp_path):
 
     assert query_chunks(embed_texts(["private notes"])[0], owner_ids=("public",)) == []
     assert query_chunks(embed_texts(["private notes"])[0], owner_ids=("u1",))
+
+
+def test_add_chunks_strips_nul_bytes():
+    add_chunks(["nul_0"], ["bad\x00text"], [{"paper_id": "nul", "title": "T\x00itle", "page": 1}], embed_texts(["bad text"]))
+
+    chunk = get_chunks("nul")[0]
+    assert chunk["content"] == "badtext"
+    assert chunk["metadata"]["title"] == "Title"
