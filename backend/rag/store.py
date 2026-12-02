@@ -177,6 +177,17 @@ def get_chunks(paper_id):
     return [_row_to_dict(row) for row in get_connection().execute(query, (paper_id,)).fetchall()]
 
 
+# Fetch specific chunks by ID in ONE query, as {id: row}. IDs that don't exist are simply missing.
+# Used for context expansion: one round trip for every neighbour instead of one query per chunk
+@_retry_on_disconnect
+def get_chunks_by_ids(chunk_ids):
+    if not chunk_ids:
+        return {}
+    query = sql.SQL("select {cols} from {table} where id = any(%s)").format(cols=_SELECT_COLUMNS, table=_table)
+    rows = get_connection().execute(query, (list(chunk_ids),)).fetchall()
+    return {row[0]: _row_to_dict(row) for row in rows}
+
+
 # Build a WHERE clause from optional filters. Each filter left as None is skipped
 def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None):
     conditions, params = [], []

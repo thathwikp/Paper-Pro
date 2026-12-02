@@ -1,6 +1,6 @@
 import pytest
 
-from backend.rag.retrieve import RetrievedChunk, retrieve
+from backend.rag.retrieve import RetrievedChunk, chunk_index, merge_overlapping, retrieve, select_diverse
 from backend.rag.store import add_chunks, delete_all, embed_texts
 
 # Three tiny "papers" on clearly different topics
@@ -11,6 +11,20 @@ TEXTS = {
 }
 FIELDS = {"cats": "Quantitative Biology", "stars": "Astrophysics", "bonds": "Economics"}
 YEARS = {"cats": 2018, "stars": 2022, "bonds": 2024}
+
+# A 4-chunk paper whose consecutive chunks overlap by 30 chars, like the real splitter output.
+# Year 2020 and its topic keep it out of the single-chunk tests above.
+VOLCANO_PIECES = [
+    "Volcanoes erupt when molten magma rises through cracks in the crust of the Earth. ",
+    "Pressure in the magma chamber builds as dissolved gases expand near the surface. ",
+    "Explosive eruptions eject towering ash columns high into the stratosphere. ",
+    "Lava flows cool into basalt rock and slowly build up new land over centuries. ",
+]
+OVERLAP = 30
+VOLCANO_CHUNKS = [VOLCANO_PIECES[0]] + [
+    VOLCANO_PIECES[i - 1][-OVERLAP:] + VOLCANO_PIECES[i] for i in range(1, len(VOLCANO_PIECES))
+]
+VOLCANO_QUERY = "volcanic eruptions, magma and lava"
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +37,13 @@ def library():
         for i, topic in enumerate(TEXTS)
     ]
     add_chunks(ids, list(TEXTS.values()), metadata, embed_texts(list(TEXTS.values())))
+
+    volcano_ids = [f"volcano_{i}" for i in range(len(VOLCANO_CHUNKS))]
+    volcano_metadata = [
+        {"paper_id": "volcano", "title": "On volcanoes", "page": 1, "source": "library",
+         "field": "Physics", "year": 2020}
+    ] * len(VOLCANO_CHUNKS)
+    add_chunks(volcano_ids, VOLCANO_CHUNKS, volcano_metadata, embed_texts(VOLCANO_CHUNKS))
     yield
 
 
@@ -79,3 +100,86 @@ def test_iterative_scan_is_enabled():
 
     # Without this, HNSW + a selective filter can silently return fewer than k rows
     assert get_connection().execute("show hnsw.iterative_scan").fetchone()[0] == "relaxed_order"
+
+
+# --- Step 4: diversity and context expansion ---
+
+def fake_chunk(paper_id, index, score):
+    return RetrievedChunk(f"{paper_id}_{index}", paper_id, f"On {paper_id}", 1, "text", score)
+
+
+def test_chunk_index():
+    assert chunk_index("96b433e430eb_14") == 14
+
+
+def test_select_diverse_caps_chunks_per_paper_and_keeps_score_order():
+    candidates = [fake_chunk("a", 0, 0.9), fake_chunk("a", 5, 0.8), fake_chunk("a", 9, 0.7),
+                  fake_chunk("b", 0, 0.6), fake_chunk("c", 0, 0.5)]
+    chosen = select_diverse(candidates, k=3, max_per_paper=1)
+
+    assert [c.chunk_id for c in chosen] == ["a_0", "b_0", "c_0"]
+
+
+def test_select_diverse_backfills_when_too_few_papers():
+    candidates = [fake_chunk("a", i, 0.9 - i / 10) for i in range(0, 10, 3)]  # one paper only
+    chosen = select_diverse(candidates, k=3, max_per_paper=1)
+
+    assert [c.chunk_id for c in chosen] == ["a_0", "a_3", "a_6"]  # best skipped chunks fill the slots
+
+
+def test_select_diverse_puts_backfill_after_other_papers():
+    # a_1 scores higher than b_0, but it was only taken as backfill, so it must stay below b_0
+    candidates = [fake_chunk("a", 0, 0.9), fake_chunk("a", 1, 0.8), fake_chunk("b", 0, 0.5)]
+    chosen = select_diverse(candidates, k=3, max_per_paper=1)
+
+    assert [c.chunk_id for c in chosen] == ["a_0", "b_0", "a_1"]
+
+
+def test_select_diverse_skips_neighbours_of_selected_chunks():
+    candidates = [fake_chunk("a", 5, 0.9), fake_chunk("a", 6, 0.8), fake_chunk("a", 4, 0.7),
+                  fake_chunk("a", 7, 0.6), fake_chunk("b", 5, 0.5)]
+    chosen = select_diverse(candidates, k=3, skip_within=1)
+
+    # a_6 and a_4 are inside a_5's +-1 window; a_7 and b_5 are not
+    assert [c.chunk_id for c in chosen] == ["a_5", "a_7", "b_5"]
+
+
+def test_merge_overlapping():
+    assert merge_overlapping("the quick brown fox jumps over", "fox jumps over the lazy dog",
+                             min_overlap=5) == "the quick brown fox jumps over the lazy dog"
+    assert merge_overlapping("first part.", "second part.") == "first part.\nsecond part."  # no overlap
+    assert merge_overlapping("a long sentence here", "sentence") == "a long sentence here"  # contained
+
+
+def test_max_per_paper_returns_distinct_papers():
+    uncapped = retrieve(VOLCANO_QUERY, k=3)
+    capped = retrieve(VOLCANO_QUERY, k=3, max_per_paper=1)
+
+    assert [r.paper_id for r in uncapped] == ["volcano"] * 3
+    assert capped[0].paper_id == "volcano"
+    assert len({r.paper_id for r in capped}) == 3
+
+
+def test_cap_backfills_when_filtered_to_one_paper():
+    results = retrieve(VOLCANO_QUERY, k=3, paper_ids=["volcano"], max_per_paper=1)
+    assert [r.paper_id for r in results] == ["volcano"] * 3
+
+
+def test_expand_neighbors_stitches_context_without_repeating_overlap():
+    top = retrieve("ash columns reaching the stratosphere", k=1, paper_ids=["volcano"], expand_neighbors=1)[0]
+
+    assert top.chunk_id == "volcano_2"
+    assert top.content == VOLCANO_CHUNKS[2]  # the matched chunk is unchanged
+    # chunks 1, 2, 3 stitched together; each overlap appears once
+    assert top.context == VOLCANO_PIECES[0][-OVERLAP:] + "".join(VOLCANO_PIECES[1:])
+
+
+def test_expand_neighbors_skips_adjacent_results():
+    results = retrieve(VOLCANO_QUERY, k=2, paper_ids=["volcano"], expand_neighbors=1)
+    first, second = (chunk_index(r.chunk_id) for r in results)
+
+    assert abs(first - second) > 1  # an adjacent chunk would already be inside the other's context
+
+
+def test_context_equals_content_without_expansion():
+    assert all(r.context == r.content for r in retrieve(VOLCANO_QUERY, k=3))

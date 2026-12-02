@@ -1,6 +1,6 @@
 # Measures retrieval quality on a fixed set of questions with known answer papers
 # Usage (from project root): python -m backend.scripts.eval_retrieval [--k 10] [--label baseline] [--show-misses]
-#                             [--filter-by-field]
+#                             [--filter-by-field] [--max-per-paper N] [--expand N]
 #
 # Metrics (paper-level: a question counts as answered if ANY chunk from a correct paper is retrieved):
 #   hit@k  share of questions whose correct paper appears in the top k results
@@ -9,6 +9,7 @@
 # Stricter page-level metrics: "detail" questions also list the page the answer came from
 # ("pages": [[paper_id, page], ...]); a page hit needs a chunk from that exact page.
 # This matters for generation later, where the LLM needs the actual passage, not just the paper
+# Diversity: papers@5 = average number of distinct papers in the top 5 (what max_per_paper buys)
 import argparse
 import csv
 import json
@@ -52,6 +53,7 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
 
     questions = load_questions()
     ranks, page_ranks, latencies, misses = [], [], [], []
+    distinct_papers, context_chars = [], []
 
     for item in questions:
         start = time.perf_counter()
@@ -59,6 +61,9 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
         kwargs = {**retrieve_kwargs, "fields": [item["field"]]} if filter_by_field else retrieve_kwargs
         results = retrieve(item["question"], k=k, **kwargs)
         latencies.append(time.perf_counter() - start)
+
+        distinct_papers.append(len({chunk.paper_id for chunk in results[:5]}))
+        context_chars.append(statistics.mean(len(chunk.context) for chunk in results) if results else 0)
 
         papers = set(item["paper_ids"])
         rank = first_correct_rank(results, lambda chunk: chunk.paper_id in papers)
@@ -86,6 +91,9 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
         summary.update(page_summary)
         print("Page level (detail questions):")
         print_row("overall", page_summary, len(page_ranks))
+    summary["papers@5"] = statistics.mean(distinct_papers)
+    print(f"Diversity: papers@5 {summary['papers@5']:.2f}   "
+          f"avg context {statistics.mean(context_chars):.0f} chars/result")
     print(f"Median latency {statistics.median(latencies) * 1000:.0f} ms")
 
     if show_misses:
@@ -98,15 +106,32 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
 
     # Append to a CSV so every step's numbers can be compared later
     if save:
-        new_file = not RESULTS_PATH.exists()
-        with open(RESULTS_PATH, "a", newline="", encoding="utf-8") as file:
-            writer = csv.writer(file)
-            if new_file:
-                writer.writerow(["timestamp", "label", "k", "n", *summary.keys(), "median_ms"])
-            writer.writerow([datetime.now().isoformat(timespec="seconds"), label, k, len(questions),
-                             *(f"{v:.3f}" for v in summary.values()),
-                             f"{statistics.median(latencies) * 1000:.0f}"])
+        append_result({
+            "timestamp": datetime.now().isoformat(timespec="seconds"), "label": label, "k": k,
+            "n": len(questions), **{name: f"{value:.3f}" for name, value in summary.items()},
+            "median_ms": f"{statistics.median(latencies) * 1000:.0f}",
+            "avg_context_chars": f"{statistics.mean(context_chars):.0f}",
+            # settings, so each row says how it was produced
+            "filter_by_field": filter_by_field,
+            "max_per_paper": retrieve_kwargs.get("max_per_paper"),
+            "expand": retrieve_kwargs.get("expand_neighbors", 0),
+        })
     return summary
+
+
+# Add one run to results.csv. Rewrites the (small) file so new metric columns can be added
+# later without losing earlier runs; old rows get blanks in columns they didn't have
+def append_result(row, path=RESULTS_PATH):
+    rows = []
+    if path.exists():
+        with open(path, newline="", encoding="utf-8") as file:
+            rows = list(csv.DictReader(file))
+    columns = list(dict.fromkeys([*(rows[0].keys() if rows else []), *row.keys()]))
+    rows.append(row)
+    with open(path, "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=columns, restval="")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 if __name__ == "__main__":
@@ -116,6 +141,9 @@ if __name__ == "__main__":
     parser.add_argument("--show-misses", action="store_true", help="print questions not answered at rank 1")
     parser.add_argument("--filter-by-field", action="store_true",
                         help="restrict each question to its own field (simulates a field filter in the UI)")
+    parser.add_argument("--max-per-paper", type=int, help="at most N chunks per paper (default: no cap)")
+    parser.add_argument("--expand", type=int, default=0, help="attach N neighbouring chunks on each side")
     parser.add_argument("--no-save", action="store_true", help="don't append to results.csv")
     args = parser.parse_args()
-    evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field)
+    evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field,
+             max_per_paper=args.max_per_paper, expand_neighbors=args.expand)

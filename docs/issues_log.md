@@ -1,0 +1,102 @@
+# PaperPro: Issues Log
+
+A running record of problems hit while building and testing PaperPro: what went wrong, why, how it was fixed, and what to remember. Newest entries go at the bottom of each section.
+
+Format: **Symptom → Cause → Fix → Lesson**
+
+---
+
+## Storage and ingestion
+
+### 1. A local Chroma DB couldn't be shared (Nov 9)
+- **Symptom:** `build_library.py` produced a local `data/chroma_db/` folder. Anyone else running the project would have to download it from the repo or re-embed every paper.
+- **Cause:** Chroma stores data on local disk. It isn't a shared, hosted database.
+- **Fix:** Moved to Supabase (Postgres + pgvector). [migrate_chroma_to_supabase.py](../backend/scripts/migrate_chroma_to_supabase.py) copied the existing embeddings across, so nothing had to be re-embedded.
+- **Lesson:** Choose where the data will live before ingesting a large corpus.
+
+### 2. NUL bytes rejected by Postgres (Dec 1)
+- **Symptom:** Inserts failed partway through the migration on certain papers.
+- **Cause:** PDF text extraction sometimes produces `\x00` characters. Postgres `text`/`jsonb` columns can't store them, but Chroma had accepted them.
+- **Fix:** `_strip_nul()` in [store.py](../backend/rag/store.py) removes them from chunk text and metadata before insert.
+- **Lesson:** PDF extraction output is dirty. Sanitize it at the boundary where it enters the database.
+
+### 3. The Supabase "Project URL" is not the database URL
+- **Symptom:** The link shown under the project name in the Supabase dashboard didn't work as `PAPERPRO_DATABASE_URL`.
+- **Cause:** That link is the REST/API URL. psycopg needs a Postgres connection string.
+- **Fix:** Use the **Session pooler** connection string from Connect → Connection string. The format is in `.env.example`.
+
+### 4. "Connection is closed" in the notebook (Step 1)
+- **Symptom:** After a notebook sat idle for a while, the next `retrieve()` call raised `psycopg.OperationalError: the connection is closed`.
+- **Cause:** Supabase (and its pooler) drops idle connections. `store.py` opened one global connection at import time and never checked it again.
+- **Fix:**
+  - `get_connection()` reopens the connection when it is closed.
+  - The `@_retry_on_disconnect` decorator reconnects and retries a failed call once.
+  - TCP keepalives make dropped connections less likely.
+  - This is safe to retry because every write is idempotent (`on conflict do nothing`).
+- **Testing note:** Killing the session server-side with `pg_terminate_backend` didn't work through the pooler (it returned False). The test simulates the drop with a monkeypatch instead (`test_reconnects_after_dropped_connection`).
+- **Lesson:** Long-lived clients like notebooks and servers must expect a remote database connection to die.
+
+---
+
+## Retrieval
+
+### 5. A filtered search returned fewer than k results, or none (Step 3)
+- **Symptom:** `retrieve(q, k=10, fields=["Economics"])` could return 0 rows even though the field had plenty of chunks. In the demo it returned 0 of 10.
+- **Cause:** HNSW collects about 40 nearest candidates (`hnsw.ef_search`) first and applies the `WHERE` filter afterwards. If none of those 40 match the filter, nothing comes back.
+- **Fix:** `set hnsw.iterative_scan = relaxed_order` (pgvector ≥ 0.8) keeps scanning until k rows pass the filter. `relaxed_order` can return rows slightly out of order, so `query_chunks` re-sorts them in an outer `materialized` CTE.
+- **Remaining limit:** The scan stops after `hnsw.max_scan_tuples` (20,000), so an extremely selective filter can still come up short.
+- **Lesson:** Approximate indexes plus filters can fail silently. Test filtered queries specifically.
+
+### 6. The baseline eval was too easy to show improvements (Step 2)
+- **Symptom:** Paper-level MRR was already 0.980, which left no room to measure later steps.
+- **Cause:** Finding the right *paper* is easy. Finding the right *passage* is the hard part, and it's what generation needs.
+- **Fix:** Added page labels to the 14 detail questions and a page-level metric. Page MRR was 0.629, which leaves real room for improvement.
+- **Lesson:** Make sure the metric can actually measure the thing you're trying to improve.
+
+### 7. Re-sorting undid the per-paper cap (Step 4)
+- **Symptom:** With `max_per_paper=1`, papers@5 was 1.85, *lower* than with a cap of 2.
+- **Cause:** `select_diverse` re-sorted the final list by score. Backfilled same-paper chunks score high, so the sort moved them back to the top.
+- **Fix:** Backfilled chunks stay at the end and the list isn't re-sorted. `test_select_diverse_puts_backfill_after_other_papers` guards this.
+- **Lesson:** A diversity rule and a "sort by score" step work against each other.
+
+### 8. The candidate pool was too small for diversity (Step 4)
+- **Symptom:** The cap had little visible effect.
+- **Cause:** Over-fetching 4× for k=5 meant 20 candidates, which held only about 2.4 distinct papers on average. There was almost nothing else to choose from.
+- **Fix:** Raised `CANDIDATE_MULTIPLIER` to 10. The top 40 held about 5.1 papers and the top 100 about 14.6.
+- **Lesson:** Look at the candidate pool before tuning the selection rule.
+
+### 9. Diversity costs depth (Step 4 finding, not a bug)
+- **Observation:** As the cap goes from none to 1, papers@5 rises from 1.15 to 4.85, but page MRR falls from 0.629 to 0.517.
+- **Cause:** For detail questions, the correct passage is often the paper's 2nd or 3rd chunk. The cap swaps it for a weak chunk from another paper (about 0.40 instead of 0.75).
+- **Decision:** The default is `max_per_paper=None`. Turn the cap on for broad questions. Revisit it after the relevance threshold (Step 6).
+
+---
+
+## Tooling and environment
+
+### 10. Broken strings in generated notebook and test code
+- **Symptom:** Notebook cell 3 looked malformed, and `test_merge_overlapping` failed.
+- **Cause:** Code was written through a bash heredoc into Python, so each `\n` became a real line break inside string literals.
+- **Fix:** Fixed the strings by hand. Notebook cells are now generated from a script written with raw strings (`r"""..."""`).
+- **Lesson:** Escape sequences change meaning every time code passes through a shell layer.
+
+### 11. "IProgress not found" warning in Jupyter
+- **Symptom:** A warning appeared on the import cell, and progress bars didn't render.
+- **Cause:** `ipywidgets` wasn't installed in the project's `.venv`, which is the notebook kernel.
+- **Fix:** `pip install ipywidgets` inside `.venv`.
+- **Lesson:** Install packages into the environment the kernel uses, not the global Python.
+
+### 12. Tests must not touch the real table
+- **Risk:** Test fixtures call `delete_all()`.
+- **Guard:** `conftest.py` sets `PAPERPRO_TABLE=chunks_test` before `store.py` is imported, so tests use a separate table.
+- **Lesson:** Point tests at a separate table *before* any module that connects to the database is imported.
+
+---
+
+<!-- Template for new entries:
+### N. Short title (Step X / date)
+- **Symptom:**
+- **Cause:**
+- **Fix:**
+- **Lesson:**
+-->
