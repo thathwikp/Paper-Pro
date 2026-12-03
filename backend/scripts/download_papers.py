@@ -28,16 +28,23 @@ def fetch_pdf(url):
     return response.content
 
 
-# Download the results for a query. Returns a list of dicts describing each paper
-def download_papers(query, max_results=5, offset=0, sort_by=arxiv.SortCriterion.Relevance):
+# Download the results for a query. Returns a list of dicts describing each paper.
+# skip_ids: arXiv IDs to pass over without downloading; the search then looks further down the
+# results so it can still return up to max_results new papers
+def download_papers(query, max_results=5, offset=0, sort_by=arxiv.SortCriterion.Relevance, skip_ids=None):
     PDF_DIR.mkdir(parents=True, exist_ok=True)
     client = arxiv.Client(delay_seconds=DOWNLOAD_DELAY_SECONDS)
+    window = max_results * 3 if skip_ids else max_results
     # In arxiv 4.x max_results counts from the start of the results, not from the offset
-    search = arxiv.Search(query=query, max_results=offset + max_results, sort_by=sort_by)
+    search = arxiv.Search(query=query, max_results=offset + window, sort_by=sort_by)
 
     papers = []
     for result in client.results(search, offset=offset):
+        if len(papers) >= max_results:
+            break
         arxiv_id = strip_version(result.get_short_id())
+        if skip_ids and arxiv_id in skip_ids:
+            continue
         pdf_path = PDF_DIR / f"{arxiv_id}.pdf"
 
         # Only download if PDF doesn't already exist

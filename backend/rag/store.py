@@ -170,6 +170,28 @@ def count_chunks():
     return get_connection().execute(sql.SQL("select count(*) from {table}").format(table=_table)).fetchone()[0]
 
 
+# arXiv IDs of every library paper already stored, so a top-up run can skip them before downloading
+@_retry_on_disconnect
+def library_arxiv_ids():
+    query = sql.SQL(
+        "select distinct metadata->>'arxiv_id' from {table}"
+        " where source = 'library' and metadata ? 'arxiv_id'"
+    ).format(table=_table)
+    return {row[0] for row in get_connection().execute(query).fetchall()}
+
+
+# Number of library papers per (field, year), counting each paper once rather than once per chunk
+@_retry_on_disconnect
+def count_library_papers():
+    query = sql.SQL(
+        "select metadata->>'field', (metadata->>'year')::int, count(*)"
+        " from (select distinct on (paper_id) metadata from {table} where source = 'library') papers"
+        " where metadata ? 'field' and metadata ? 'year'"
+        " group by 1, 2"
+    ).format(table=_table)
+    return {(field, year): count for field, year, count in get_connection().execute(query).fetchall()}
+
+
 @_retry_on_disconnect
 def get_chunks(paper_id):
     query = sql.SQL("select {cols} from {table} where paper_id = %s order by id").format(

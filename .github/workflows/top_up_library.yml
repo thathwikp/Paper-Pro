@@ -1,0 +1,73 @@
+# Tops up the paper library in Supabase so every (arXiv category, year) holds the target number of papers.
+# Started by hand: Actions tab -> "Top up paper library" -> Run workflow (or: gh workflow run top_up_library.yml).
+# Safe to re-run: papers already in the database are skipped, so a later run only fills what is still missing.
+name: Top up paper library
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_per_cell:
+        description: "Papers per (category, year)"
+        default: "5"
+        required: true
+      seed:
+        description: "Random seed for sampling (change it if a re-run keeps coming up short)"
+        default: "0"
+        required: true
+      dry_run:
+        description: "Only print what would be added"
+        type: boolean
+        default: false
+
+# Never run two top-ups against the database at once
+concurrency:
+  group: top-up-library
+  cancel-in-progress: false
+
+jobs:
+  top-up:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350  # GitHub-hosted jobs stop at 6 hours
+    env:
+      PAPERPRO_DATABASE_URL: ${{ secrets.PAPERPRO_DATABASE_URL }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies (CPU-only torch keeps the install small)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: Corpus before
+        run: python -m backend.scripts.corpus_stats
+
+      - name: Top up library
+        env:
+          TARGET: ${{ inputs.target_per_cell }}
+          SEED: ${{ inputs.seed }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          mkdir -p logs
+          python -m backend.rag.build_library --target-per-cell "$TARGET" --seed "$SEED" $DRY_RUN 2>&1 \
+            | tee logs/top_up.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Corpus after
+        if: always()
+        run: python -m backend.scripts.corpus_stats | tee logs/corpus_after.log
+
+      - name: Upload log and manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: top-up-${{ github.run_id }}
+          path: |
+            logs/
+            data/pdfs/manifest.json
+          if-no-files-found: ignore
