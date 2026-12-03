@@ -10,6 +10,12 @@
 # ("pages": [[paper_id, page], ...]); a page hit needs a chunk from that exact page.
 # This matters for generation later, where the LLM needs the actual passage, not just the paper
 # Diversity: papers@5 = average number of distinct papers in the top 5 (what max_per_paper buys)
+# Relevance gate (Step 6): "unanswerable" questions (nothing in the library answers them) should get
+# NO results. Ranking metrics use only the answerable questions, so they stay comparable with earlier
+# runs; an answerable question that gets no results counts as not found.
+#   reject_rate   share of unanswerable questions correctly given no results (higher is better),
+#                 also split into clearly off-topic ("clear") and same-field "near_miss" questions
+#   false_reject  share of answerable questions wrongly given no results (lower is better)
 import argparse
 import csv
 import json
@@ -51,16 +57,29 @@ def print_row(name, summary, n):
 def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False, **retrieve_kwargs):
     from backend.rag.retrieve import retrieve  # imported late: loads the embedding model
 
-    questions = load_questions()
+    all_questions = load_questions()
+    questions = [q for q in all_questions if q["type"] in ("detail", "topic")]
+    unanswerable = [q for q in all_questions if q["type"] == "unanswerable"]
+    # Answerable questions phrased like a user would ("does your pupil get bigger when you think hard?").
+    # Only used to check the gate doesn't reject them; kept out of the ranking metrics for comparability
+    casual = [q for q in all_questions if q["type"] == "casual"]
     ranks, page_ranks, latencies, misses = [], [], [], []
     distinct_papers, context_chars = [], []
+    false_rejects, wrongly_answered = [], []
 
-    for item in questions:
+    def run(item):
         start = time.perf_counter()
         # filter_by_field simulates a user restricting the search to the question's field
-        kwargs = {**retrieve_kwargs, "fields": [item["field"]]} if filter_by_field else retrieve_kwargs
+        use_field = filter_by_field and item["field"]
+        kwargs = {**retrieve_kwargs, "fields": [item["field"]]} if use_field else retrieve_kwargs
         results = retrieve(item["question"], k=k, **kwargs)
         latencies.append(time.perf_counter() - start)
+        return results
+
+    for item in questions:
+        results = run(item)
+        if not results:
+            false_rejects.append(item)  # the gate said "not in the library" for an answerable question
 
         distinct_papers.append(len({chunk.paper_id for chunk in results[:5]}))
         context_chars.append(statistics.mean(len(chunk.context) for chunk in results) if results else 0)
@@ -94,9 +113,46 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
     summary["papers@5"] = statistics.mean(distinct_papers)
     print(f"Diversity: papers@5 {summary['papers@5']:.2f}   "
           f"avg context {statistics.mean(context_chars):.0f} chars/result")
+
+    # Unanswerable questions: the right answer is no results at all
+    rejected = {"clear": [], "near_miss": []}
+    for item in unanswerable:
+        results = run(item)
+        rejected[item["difficulty"]].append(not results)
+        if results:
+            wrongly_answered.append((item, results))
+    casual_rejects, casual_ranks = [], []
+    for item in casual:
+        results = run(item)
+        if not results:
+            casual_rejects.append(item)
+        papers = set(item["paper_ids"])
+        casual_ranks.append(first_correct_rank(results, lambda chunk: chunk.paper_id in papers))
+    if unanswerable:
+        summary["reject_rate"] = statistics.mean(rejected["clear"] + rejected["near_miss"])
+        summary["reject_clear"] = statistics.mean(rejected["clear"])
+        summary["reject_near_miss"] = statistics.mean(rejected["near_miss"])
+        summary["false_reject"] = len(false_rejects) / len(questions)
+        print(f"Relevance gate: rejected {summary['reject_rate']:.0%} of {len(unanswerable)} unanswerable "
+              f"(clear {summary['reject_clear']:.0%}, near miss {summary['reject_near_miss']:.0%}); "
+              f"wrongly rejected {len(false_rejects)}/{len(questions)} answerable")
+    if casual:
+        summary["false_reject_casual"] = len(casual_rejects) / len(casual)
+        summary["casual_hit@5"] = statistics.mean(r is not None and r <= 5 for r in casual_ranks)
+        print(f"Casual phrasing: wrongly rejected {len(casual_rejects)}/{len(casual)}, "
+              f"right paper in top 5 for {summary['casual_hit@5']:.0%}")
+    false_rejects += casual_rejects
     print(f"Median latency {statistics.median(latencies) * 1000:.0f} ms")
 
     if show_misses:
+        for item in false_rejects:
+            print(f"\n  [WRONGLY REJECTED] {item['question']}")
+        gated = retrieve_kwargs.get("min_cosine") is not None or retrieve_kwargs.get("min_rerank_score") is not None
+        for item, results in (wrongly_answered if gated else []):
+            best_rr = max((c.rerank_score for c in results if c.rerank_score is not None), default=None)
+            rr_note = f"  rr {best_rr:.2f}" if best_rr is not None else ""
+            print(f"\n  [UNANSWERABLE BUT NOT REJECTED, {item['difficulty']}] {item['question']}")
+            print(f"      best cos {max(c.score for c in results):.3f}{rr_note}  {results[0].title[:70]}")
         print("\nNot ranked first (paper rank / page rank):")
         for item, rank, page_rank, results in misses:
             page_note = f" / page {page_rank or 'not found'}" if "pages" in item else ""
@@ -119,6 +175,9 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
             "rerank": retrieve_kwargs.get("rerank", False),
             "rerank_candidates": retrieve_kwargs["rerank_candidates"] if retrieve_kwargs.get("rerank") else "",
             "rerank_weight": retrieve_kwargs["rerank_weight"] if retrieve_kwargs.get("rerank") else "",
+            "min_cosine": "" if retrieve_kwargs.get("min_cosine") is None else retrieve_kwargs["min_cosine"],
+            "min_rerank_score": ("" if retrieve_kwargs.get("min_rerank_score") is None
+                                 else retrieve_kwargs["min_rerank_score"]),
         })
     return summary
 
@@ -151,9 +210,12 @@ if __name__ == "__main__":
     parser.add_argument("--rerank-candidates", type=int, default=30, help="candidates the cross-encoder scores")
     parser.add_argument("--rerank-weight", type=float, default=0.3,
                         help="share of the order from the cross-encoder (1.0 = cross-encoder only)")
+    parser.add_argument("--min-cosine", type=float, help="relevance gate on the best cosine, e.g. 0.5")
+    parser.add_argument("--min-rerank-score", type=float,
+                        help="relevance gate on the best cross-encoder score, e.g. 0 (needs --rerank)")
     parser.add_argument("--no-save", action="store_true", help="don't append to results.csv")
     args = parser.parse_args()
     evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field,
              max_per_paper=args.max_per_paper, expand_neighbors=args.expand,
              rerank=args.rerank, rerank_candidates=args.rerank_candidates,
-             rerank_weight=args.rerank_weight)
+             rerank_weight=args.rerank_weight, min_cosine=args.min_cosine, min_rerank_score=args.min_rerank_score)

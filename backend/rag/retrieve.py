@@ -6,6 +6,8 @@
 #   2. Ask Postgres for the chunks whose vectors are closest (cosine distance, HNSW index).
 #      Optional metadata filters (field, year, paper) are applied in SQL.
 #   3. Optionally rerank: re-score the candidates with a cross-encoder (see rerank.py).
+#      Relevance gate: if even the best candidate scores below a threshold, return nothing, so the
+#      caller can say "not found" instead of answering from unrelated chunks.
 #   4. Optionally diversify: over-fetch candidates, then cap how many chunks one paper may take.
 #   5. Optionally expand context: attach the neighbouring chunks so text isn't cut mid-thought.
 #   6. Return RetrievedChunk objects so later stages (LLM, API, UI) can cite their sources.
@@ -23,6 +25,26 @@ CANDIDATE_MULTIPLIER = 10
 # When reranking, the cross-encoder re-scores this many dense-search candidates. More candidates
 # give it more chances to find the right passage, but cost ~35 ms each on CPU
 RERANK_CANDIDATES = 30
+
+# Relevance gates (Step 6). Applied to the BEST candidate only: if it falls short, the question is
+# treated as not covered by the library and retrieve() returns []. They are not per-chunk cut-offs:
+# an answer passage can itself score low (one labelled answer has a cross-encoder score of -0.09)
+# while the best chunk for the same question scores high.
+#
+# Recommended: use BOTH, so a question is rejected only when both models say it's irrelevant
+# (retrieve(..., rerank=True, min_rerank_score=MIN_RERANK_SCORE, min_cosine=MIN_COSINE)).
+# On the eval set that rejected 90% of unanswerable questions and no answerable ones.
+#
+# Cross-encoder scores are logits of a relevant/not-relevant classifier: sigmoid(score) is its
+# probability of relevance, so 0 means "50/50". Alone it was the sharpest on the eval questions
+# (95% rejected, best answerable chunk >= +1.28), but it wrongly rejected 4/10 questions phrased
+# casually ("does your pupil get bigger when you think hard?") because casual wording scores low
+# against academic text, even when the right paper ranks first.
+MIN_RERANK_SCORE = 0.0
+# Cosine similarity has no such meaning (0.5 is not "50% relevant"), so this value is empirical.
+# Paired with the cross-encoder it rescues casual questions (e.g. "why does ice float": cos 0.54,
+# cross-encoder +1.02). Without reranking, use about 0.5 instead: 0.55 alone rejected 2/10 casual questions
+MIN_COSINE = 0.55
 
 
 @dataclass
@@ -161,9 +183,16 @@ def _expand_context(chunks, window):
 #   rerank            re-order candidates with the cross-encoder before choosing the top k
 #   rerank_candidates how many dense-search candidates the cross-encoder scores
 #   rerank_weight     share of the new order from the cross-encoder (1.0 = cross-encoder only)
+# Relevance gates (None = off). If the best candidate scores below the threshold, return []:
+#   min_cosine        best cosine similarity, e.g. MIN_COSINE
+#   min_rerank_score  best cross-encoder score, e.g. MIN_RERANK_SCORE (needs rerank=True)
+#   With both set, the question is kept if EITHER threshold is met (rejected only when both fail)
 def retrieve(question, k=5, *, fields=None, year_range=None, paper_ids=None, owner_ids=("public",),
              max_per_paper=None, expand_neighbors=0, rerank=False, rerank_candidates=RERANK_CANDIDATES,
-             rerank_weight=RERANK_WEIGHT, include_references=False):
+             rerank_weight=RERANK_WEIGHT, include_references=False, min_cosine=None, min_rerank_score=None):
+    if min_rerank_score is not None and not rerank:
+        raise ValueError("min_rerank_score needs rerank=True (there are no cross-encoder scores otherwise)")
+
     # Over-fetch when some candidates will be skipped (diversity) or re-ordered (rerank)
     diversify = max_per_paper is not None or expand_neighbors > 0
     fetch_k = k
@@ -179,9 +208,24 @@ def retrieve(question, k=5, *, fields=None, year_range=None, paper_ids=None, own
     )
     results = [_to_retrieved_chunk(row) for row in rows]
 
+    if not results:
+        return []
+
+    # Relevance gate on the best candidate. Rows arrive sorted by distance, so results[0] has the best cosine
+    passes_cosine = min_cosine is not None and results[0].score >= min_cosine
+    if min_cosine is not None and min_rerank_score is None and not passes_cosine:
+        return []  # cosine-only gate: decide now and skip the rest
+
     # Rerank FIRST, so the per-paper cap and the final top k use the better ordering
     if rerank:
         results = rerank_chunks(question, results, weight=rerank_weight)
+    if min_rerank_score is not None:
+        # max(), not results[0]: with a blended order the top chunk isn't always the cross-encoder's favourite
+        passes_rerank = max(c.rerank_score for c in results) >= min_rerank_score
+        # With both gates set, keep the question if EITHER model is confident: wrongly rejecting an
+        # answerable question can't be undone, while a weak match can still be caught at generation
+        if not (passes_rerank or passes_cosine):
+            return []
     if diversify:
         results = select_diverse(results, k, max_per_paper, skip_within=expand_neighbors)
     else:

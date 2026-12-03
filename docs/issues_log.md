@@ -105,6 +105,20 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Observation:** Median latency rises from about 95 ms to about 1,050 ms with 30 candidates, and to about 3.2 s with `max_per_paper` (50 candidates). The cross-encoder runs once per candidate.
 - **Decision:** `rerank=False` by default in `retrieve()`. Generation will turn it on. Loading the model takes about 5 s and happens on first use (`lru_cache`), so code that doesn't rerank never pays that cost.
 
+### 18. A relevance gate tuned on the eval questions rejected real users' wording (Step 6)
+- **Symptom:** A cross-encoder gate at score ≥ 0 looked ideal on the eval set. It rejected 95% of 21 unanswerable questions, and every answerable question's best chunk scored ≥ +1.28. But on 10 casual rewrites of answerable questions ("does your pupil get bigger when you think hard?"), it wrongly said "not found" for 4. Three of those already had the right paper ranked first.
+- **Cause:**
+  - The eval questions were written while reading the papers, so they reuse each paper's vocabulary and score unrealistically high.
+  - The cross-encoder (trained on web search queries) scores informal wording against formal academic text low.
+  - A cosine-only gate at 0.55 had the same problem, just less (2/10 wrongly rejected).
+- **Fix:**
+  - Added the 10 casual questions to the eval as a `casual` type. They count toward wrong rejections but not ranking metrics.
+  - Made the combined gate reject a question only when **both** scores fail (cross-encoder < 0 **and** cosine < 0.55). Result: 90% of unanswerable questions rejected, 0/40 answerable lost, and 1/10 casual rejected (one whose retrieval had already found the wrong paper).
+- **Design choices:**
+  - The gate is **question-level** (it looks at the best candidate), not a per-chunk cut-off. One labelled answer passage scores −0.09, and a per-chunk cut would delete it.
+  - Wrongly rejecting an answerable question can't be undone, while accepting an off-topic one can be caught at generation. So the gate leans lenient.
+- **Lesson:** An eval set written by the person who built the system flatters it. Test with questions phrased the way real users ask. Also weigh which kind of mistake is worse before picking a threshold.
+
 ---
 
 ## Tooling and environment
@@ -135,6 +149,12 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Symptom:** A long `UserWarning` appeared the first time a model (the cross-encoder) was downloaded.
 - **Cause:** Windows blocks symlinks unless Developer Mode is on. The Hugging Face cache falls back to copying files, which only uses a bit more disk space.
 - **Fix:** Harmless. Silence it with `HF_HUB_DISABLE_SYMLINKS_WARNING=1`, or turn on Developer Mode.
+
+### 18. Rerunning `build_library` adds almost nothing (2026-12-03)
+- **Symptom:** Running the library build again to grow the corpus would fetch the same papers and skip them all as already ingested.
+- **Cause:** The random offset per (category, year) cell comes from `--seed` (default 0), so the same seed and years give the same arXiv windows. A different seed can still overlap stored papers and leave cells short. Also, the summary counted skipped papers as new.
+- **Fix:** Added `--target-per-cell N` top-up mode. It counts stored papers per (field, year), fetches only the shortfall, skips arXiv IDs already in the DB before downloading, and retries short groups nearer the top of the results. It runs headless through `.github/workflows/top_up_library.yml`.
+- **Lesson:** The local `data/pdfs` folder (338 PDFs) is not the source of truth. Supabase held 322 papers, because some downloads were never ingested (no text, or failures). Measure the corpus with `corpus_stats` or the DB, not with the PDF folder. There are 33 categories, so 5 per cell is 165 per year and 1,485 for 2017–2025.
 
 ---
 

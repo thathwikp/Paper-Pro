@@ -51,3 +51,54 @@ def test_extra_metadata_is_stored(tmp_path):
     metadata = get_chunks(paper_id)[0]["metadata"]
     assert metadata["field"] == "Astrophysics" and metadata["year"] == 2024
     delete_paper(paper_id)
+
+
+def test_split_evenly_spreads_remainder():
+    quotas = build_library.split_evenly(7, ["a", "b", "c"])
+    assert quotas == {"a": 3, "b": 2, "c": 2}
+    assert build_library.split_evenly(2, ["a", "b", "c"]) == {"a": 1, "b": 1}
+    assert build_library.split_evenly(0, ["a"]) == {}
+
+
+def test_group_deficits_fill_each_field_year_to_target():
+    existing = {("Statistics", 2018): 4, ("Statistics", 2020): 12}
+    deficits = build_library.group_deficits(existing, target=5, years=[2018, 2020])
+
+    assert deficits[("Statistics", 2018)] == 10 - 4
+    assert deficits[("Statistics", 2020)] == 0  # already over target: never negative
+    n_cs = len(build_library.CATEGORIES["Computer Science"])
+    assert deficits[("Computer Science", 2018)] == 5 * n_cs
+
+
+def test_download_papers_skips_known_ids(monkeypatch, tmp_path):
+    class FakeResult:
+        def __init__(self, short_id):
+            self.short_id = short_id
+            self.title = f"Paper {short_id}"
+            self.authors = []
+            self.published = type("D", (), {"year": 2020})()
+            self.primary_category = "cs.AI"
+            self.summary = ""
+            self.pdf_url = f"https://arxiv.org/pdf/{short_id}"
+
+        def get_short_id(self):
+            return self.short_id
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def results(self, search, offset=0):
+            return iter([FakeResult(f"2001.0000{i}v1") for i in range(1, 8)])
+
+    downloaded = []
+    monkeypatch.setattr(download_papers.arxiv, "Client", FakeClient)
+    monkeypatch.setattr(download_papers, "fetch_pdf", lambda url: downloaded.append(url) or b"%PDF")
+    monkeypatch.setattr(download_papers.time, "sleep", lambda s: None)
+    monkeypatch.setattr(download_papers, "PDF_DIR", tmp_path)
+    monkeypatch.setattr(download_papers, "MANIFEST_PATH", tmp_path / "manifest.json")
+
+    papers = download_papers.download_papers("q", max_results=2, skip_ids={"2001.00001", "2001.00002"})
+
+    assert [p["arxiv_id"] for p in papers] == ["2001.00003", "2001.00004"]
+    assert len(downloaded) == 2  # skipped IDs were never downloaded

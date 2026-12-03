@@ -38,6 +38,7 @@ coverage.xml
 
 # --- Jupyter ---
 .ipynb_checkpoints/
+notebooks/retrieval.ipynb
 
 # --- Logs ---
 *.log

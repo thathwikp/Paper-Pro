@@ -196,6 +196,34 @@ def test_rerank_scores_candidates_and_still_returns_k():
     assert all(r.rerank_score is not None for r in reranked)
 
 
+# --- Step 6: relevance gate ---
+
+OFF_TOPIC = "How do I fix a leaking kitchen faucet?"
+
+
+def test_cosine_gate_returns_nothing_when_best_match_is_weak():
+    assert retrieve(OFF_TOPIC, k=3, min_cosine=0.5) == []
+    assert [r.paper_id for r in retrieve("How do stars ignite?", k=1, min_cosine=0.5)] == ["stars"]
+
+
+def test_rerank_gate_returns_nothing_for_off_topic_question():
+    assert retrieve(OFF_TOPIC, k=3, rerank=True, min_rerank_score=0.0) == []
+    # an answerable question still gets its full k results, weak ones included
+    assert len(retrieve("How do stars ignite?", k=3, rerank=True, min_rerank_score=0.0)) == 3
+
+
+def test_combined_gate_keeps_question_if_either_model_is_confident():
+    # min_cosine=-1 is always met, so the off-topic question survives even though the cross-encoder rejects it
+    assert retrieve(OFF_TOPIC, k=3, rerank=True, min_rerank_score=0.0, min_cosine=-1.0) != []
+    # both thresholds out of reach: rejected
+    assert retrieve(OFF_TOPIC, k=3, rerank=True, min_rerank_score=0.0, min_cosine=0.99) == []
+
+
+def test_rerank_gate_needs_rerank():
+    with pytest.raises(ValueError):
+        retrieve("How do stars ignite?", min_rerank_score=0.0)
+
+
 def test_rerank_combines_with_filters():
     results = retrieve("How do stars ignite?", k=3, rerank=True, fields=["Economics"])
     assert [r.paper_id for r in results] == ["bonds"]

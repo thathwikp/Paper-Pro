@@ -28,6 +28,11 @@ def test_summarize_hit_rates_and_mrr():
 
 def test_question_file_is_well_formed():
     questions = load_questions()
-    assert len(questions) >= 30
-    for item in questions:
-        assert item["question"] and item["paper_ids"] and item["type"] in {"detail", "topic"}
+    answerable = [q for q in questions if q["type"] != "unanswerable"]
+    unanswerable = [q for q in questions if q["type"] == "unanswerable"]
+    assert len(answerable) >= 30 and len(unanswerable) >= 10
+    for item in answerable:
+        assert item["question"] and item["paper_ids"] and item["type"] in {"detail", "topic", "casual"}
+    for item in unanswerable:
+        # nothing in the library answers these, so there is no correct paper
+        assert item["question"] and item["paper_ids"] == [] and item["difficulty"] in {"clear", "near_miss"}
