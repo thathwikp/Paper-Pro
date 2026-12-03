@@ -5,18 +5,24 @@
 #      so question and chunks are points in the same 384-dimensional space.
 #   2. Ask Postgres for the chunks whose vectors are closest (cosine distance, HNSW index).
 #      Optional metadata filters (field, year, paper) are applied in SQL.
-#   3. Optionally diversify: over-fetch candidates, then cap how many chunks one paper may take.
-#   4. Optionally expand context: attach the neighbouring chunks so text isn't cut mid-thought.
-#   5. Return RetrievedChunk objects so later stages (LLM, API, UI) can cite their sources.
+#   3. Optionally rerank: re-score the candidates with a cross-encoder (see rerank.py).
+#   4. Optionally diversify: over-fetch candidates, then cap how many chunks one paper may take.
+#   5. Optionally expand context: attach the neighbouring chunks so text isn't cut mid-thought.
+#   6. Return RetrievedChunk objects so later stages (LLM, API, UI) can cite their sources.
 from collections import Counter
 from dataclasses import dataclass, field
 
+from backend.rag.rerank import RERANK_WEIGHT, rerank as rerank_chunks
 from backend.rag.store import embed_texts, get_chunks_by_ids, query_chunks
 
 # When diversifying, fetch this many times k candidates so there are enough left after the cap.
 # Papers contribute many similar chunks: on the eval set the top 20 candidates held only ~2.4
 # distinct papers and the top 40 ~5.1, while the top 100 held ~14.6. 4x was too few for a cap to work
 CANDIDATE_MULTIPLIER = 10
+
+# When reranking, the cross-encoder re-scores this many dense-search candidates. More candidates
+# give it more chances to find the right passage, but cost ~35 ms each on CPU
+RERANK_CANDIDATES = 30
 
 
 @dataclass
@@ -29,6 +35,7 @@ class RetrievedChunk:
     score: float           # cosine similarity: 1.0 = same meaning, ~0 = unrelated
     metadata: dict = field(default_factory=dict)  # arxiv_id, field, category, year, ...
     context: str = ""      # content plus neighbouring chunks when expanded; equals content otherwise
+    rerank_score: float | None = None  # cross-encoder relevance (higher = better) when reranked
 
     # Human-readable source, e.g. "Attention Is All You Need (arXiv:1706.03762), p. 3"
     def citation(self):
@@ -147,24 +154,38 @@ def _expand_context(chunks, window):
 #   fields      e.g. ["Economics", "Statistics"]  (the field names in build_library.CATEGORIES)
 #   year_range  inclusive (start, end), either side may be None, e.g. (2022, None)
 #   paper_ids   restrict to specific papers, e.g. to ask about one uploaded PDF
+#   include_references  also search bibliography chunks (excluded by default; see ingest.is_reference_chunk)
 # Post-processing:
 #   max_per_paper     at most this many chunks per paper (None = no cap)
 #   expand_neighbors  attach this many neighbouring chunks on each side as .context (0 = off)
+#   rerank            re-order candidates with the cross-encoder before choosing the top k
+#   rerank_candidates how many dense-search candidates the cross-encoder scores
+#   rerank_weight     share of the new order from the cross-encoder (1.0 = cross-encoder only)
 def retrieve(question, k=5, *, fields=None, year_range=None, paper_ids=None, owner_ids=("public",),
-             max_per_paper=None, expand_neighbors=0):
-    # Over-fetch only when we'll be skipping some candidates
+             max_per_paper=None, expand_neighbors=0, rerank=False, rerank_candidates=RERANK_CANDIDATES,
+             rerank_weight=RERANK_WEIGHT, include_references=False):
+    # Over-fetch when some candidates will be skipped (diversity) or re-ordered (rerank)
     diversify = max_per_paper is not None or expand_neighbors > 0
-    fetch_k = k * CANDIDATE_MULTIPLIER if diversify else k
+    fetch_k = k
+    if diversify:
+        fetch_k = max(fetch_k, k * CANDIDATE_MULTIPLIER)
+    if rerank:
+        fetch_k = max(fetch_k, rerank_candidates)
 
     question_vector = embed_texts([question])[0]
     rows = query_chunks(
         question_vector, n_results=fetch_k, owner_ids=owner_ids,
-        fields=fields, year_range=year_range, paper_ids=paper_ids,
+        fields=fields, year_range=year_range, paper_ids=paper_ids, include_references=include_references,
     )
     results = [_to_retrieved_chunk(row) for row in rows]
 
+    # Rerank FIRST, so the per-paper cap and the final top k use the better ordering
+    if rerank:
+        results = rerank_chunks(question, results, weight=rerank_weight)
     if diversify:
         results = select_diverse(results, k, max_per_paper, skip_within=expand_neighbors)
+    else:
+        results = results[:k]
     if expand_neighbors > 0:
         _expand_context(results, expand_neighbors)
     return results

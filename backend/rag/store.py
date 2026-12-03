@@ -188,9 +188,13 @@ def get_chunks_by_ids(chunk_ids):
     return {row[0]: _row_to_dict(row) for row in rows}
 
 
-# Build a WHERE clause from optional filters. Each filter left as None is skipped
-def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None):
+# Build a WHERE clause from optional filters. Each filter left as None is skipped.
+# Bibliography chunks (metadata.is_reference, set by ingest / backfill_reference_flags) are excluded
+# unless include_references=True. Chunks without the key count as normal text
+def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None, include_references=False):
     conditions, params = [], []
+    if not include_references:
+        conditions.append(sql.SQL("coalesce((metadata->>'is_reference')::boolean, false) = false"))
     if owner_ids is not None:
         conditions.append(sql.SQL("owner_id = any(%s)"))
         params.append(list(owner_ids))
@@ -215,12 +219,13 @@ def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None)
 
 
 # Nearest chunks by cosine distance, best first. owner_ids=None searches every owner.
-# Optional filters: fields (e.g. ["Economics"]), year_range (e.g. (2020, None)), paper_ids
+# Optional filters: fields (e.g. ["Economics"]), year_range (e.g. (2020, None)), paper_ids.
+# Reference-list chunks are skipped unless include_references=True
 @_retry_on_disconnect
 def query_chunks(query_embedding, n_results=5, owner_ids=("public",), fields=None, year_range=None,
-                 paper_ids=None):
+                 paper_ids=None, include_references=False):
     vector = np.asarray(query_embedding, dtype=np.float32)
-    where, filter_params = _filter_clause(owner_ids, fields, year_range, paper_ids)
+    where, filter_params = _filter_clause(owner_ids, fields, year_range, paper_ids, include_references)
     # The inner query uses the HNSW index (possibly slightly out of order with relaxed iterative scan);
     # the outer query re-sorts the k rows exactly. "materialized" stops Postgres merging the two
     query = sql.SQL(

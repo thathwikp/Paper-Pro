@@ -1,6 +1,6 @@
 # Measures retrieval quality on a fixed set of questions with known answer papers
 # Usage (from project root): python -m backend.scripts.eval_retrieval [--k 10] [--label baseline] [--show-misses]
-#                             [--filter-by-field] [--max-per-paper N] [--expand N]
+#                             [--filter-by-field] [--max-per-paper N] [--expand N] [--rerank [--rerank-candidates N] [--rerank-weight W]]
 #
 # Metrics (paper-level: a question counts as answered if ANY chunk from a correct paper is retrieved):
 #   hit@k  share of questions whose correct paper appears in the top k results
@@ -102,7 +102,8 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
             page_note = f" / page {page_rank or 'not found'}" if "pages" in item else ""
             print(f"\n  [paper {rank or 'not found'}{page_note}] {item['question']}")
             for chunk in results[:3]:
-                print(f"      {chunk.score:.3f}  p{chunk.page:<3} {chunk.title[:75]}")
+                rerank_note = f" rr {chunk.rerank_score:6.2f}" if chunk.rerank_score is not None else ""
+                print(f"      {chunk.score:.3f}{rerank_note}  p{chunk.page:<3} {chunk.title[:70]}")
 
     # Append to a CSV so every step's numbers can be compared later
     if save:
@@ -115,6 +116,9 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
             "filter_by_field": filter_by_field,
             "max_per_paper": retrieve_kwargs.get("max_per_paper"),
             "expand": retrieve_kwargs.get("expand_neighbors", 0),
+            "rerank": retrieve_kwargs.get("rerank", False),
+            "rerank_candidates": retrieve_kwargs["rerank_candidates"] if retrieve_kwargs.get("rerank") else "",
+            "rerank_weight": retrieve_kwargs["rerank_weight"] if retrieve_kwargs.get("rerank") else "",
         })
     return summary
 
@@ -143,7 +147,13 @@ if __name__ == "__main__":
                         help="restrict each question to its own field (simulates a field filter in the UI)")
     parser.add_argument("--max-per-paper", type=int, help="at most N chunks per paper (default: no cap)")
     parser.add_argument("--expand", type=int, default=0, help="attach N neighbouring chunks on each side")
+    parser.add_argument("--rerank", action="store_true", help="re-order candidates with the cross-encoder")
+    parser.add_argument("--rerank-candidates", type=int, default=30, help="candidates the cross-encoder scores")
+    parser.add_argument("--rerank-weight", type=float, default=0.3,
+                        help="share of the order from the cross-encoder (1.0 = cross-encoder only)")
     parser.add_argument("--no-save", action="store_true", help="don't append to results.csv")
     args = parser.parse_args()
     evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field,
-             max_per_paper=args.max_per_paper, expand_neighbors=args.expand)
+             max_per_paper=args.max_per_paper, expand_neighbors=args.expand,
+             rerank=args.rerank, rerank_candidates=args.rerank_candidates,
+             rerank_weight=args.rerank_weight)

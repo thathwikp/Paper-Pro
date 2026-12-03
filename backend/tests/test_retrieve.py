@@ -183,3 +183,19 @@ def test_expand_neighbors_skips_adjacent_results():
 
 def test_context_equals_content_without_expansion():
     assert all(r.context == r.content for r in retrieve(VOLCANO_QUERY, k=3))
+
+
+# --- Step 5: reranking ---
+
+def test_rerank_scores_candidates_and_still_returns_k():
+    plain = retrieve(VOLCANO_QUERY, k=2)
+    reranked = retrieve(VOLCANO_QUERY, k=2, rerank=True)
+
+    assert all(r.rerank_score is None for r in plain)
+    assert len(reranked) == 2
+    assert all(r.rerank_score is not None for r in reranked)
+
+
+def test_rerank_combines_with_filters():
+    results = retrieve("How do stars ignite?", k=3, rerank=True, fields=["Economics"])
+    assert [r.paper_id for r in results] == ["bonds"]

@@ -70,6 +70,41 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Cause:** For detail questions, the correct passage is often the paper's 2nd or 3rd chunk. The cap swaps it for a weak chunk from another paper (about 0.40 instead of 0.75).
 - **Decision:** The default is `max_per_paper=None`. Turn the cap on for broad questions. Revisit it after the relevance threshold (Step 6).
 
+### 13. The cross-encoder over-rewards title and abstract chunks (Step 5)
+- **Symptom:** Reranking with the cross-encoder alone raised paper MRR to 1.000 and page hit@5 from 0.786 to 0.929. But page hit@1 *fell* from 0.500 to 0.286, and page MRR fell from 0.629 to 0.532. In 7 of 10 misses its top pick was page 1.
+- **Cause:** `ms-marco-MiniLM-L-6-v2` was trained on short web passages, where repeating the query's words usually means relevant. On papers, the title and abstract chunk repeats the question's words the most. It even ranked a title and author-list chunk first. Sometimes the abstract really does answer the question, so part of the drop comes from the single-page labels being strict.
+- **Things that didn't help:** The larger L-12 model gave the same results. Changing the number of candidates (10 to 50) barely mattered.
+- **Fix:** Blend the scores. Turn each set into a z-score within the query, then use `0.3 × cross + 0.7 × cosine`. Page MRR rose to 0.695 (best so far), page hit@1 to 0.571, and page hit@5 stayed at 0.929.
+- **Caveat:** The 0.3 weight was tuned on only 14 page-labelled questions, so treat it as rough.
+- **Lesson:** A stronger model trained on different data can bring its own bias. Read the misses, not just the averages.
+
+### 14. Reference-list chunks rank high in dense search (Step 5 finding, fixed in Step 5b)
+- **Symptom:** For the fuzzy dark matter question, dense search ranked three **bibliography** chunks (page 6) above every real passage. Across the eval set, 17% of the dense top-10 results were reference chunks, and 12 of 40 questions had one in the top 3. The cross-encoder alone was less affected (8.5%), and the 0.3 blend sat in between (14%).
+- **Cause:** References are lists of paper titles on the same topic, so their embeddings sit close to topical questions. They contain no answers.
+- **Fix (tag and filter):**
+  - `ingest.reference_score()` / `is_reference_chunk()` score each chunk per 1000 chars on: years, author initials, numbered `[N]` entries, volume/issue/DOI patterns, and venue words. In-text citations like `(Bair et al., 2006)` are *subtracted*.
+  - Chunks scoring ≥ 12 get `metadata.is_reference = true`. `ingest_pdf` tags new PDFs; `backfill_reference_flags.py` tagged the existing 3,475 chunks (13.6%).
+  - `_filter_clause` excludes flagged chunks unless `include_references=True`.
+- **Tuning:**
+  - The first draft counted `et al.` and every year, so prose with lots of author-year citations scored like a bibliography. Subtracting in-text citations fixed that.
+  - The threshold came from hand-labelling 20 random chunks per score band: about 30% references at 8–12, about 80% at 12–16, about 90% above 20.
+  - None of the 70 chunks on eval answer pages scores above 12.
+  - A heuristic stand-in label ("a neighbour scores ≥ 30") badly underestimated precision, because author-year bibliographies score lower throughout. Hand-labelling was necessary.
+- **Result:**
+  - Dense: page MRR 0.629 → 0.644, page hit@10 0.929 → 1.000.
+  - Blend 0.3: page MRR 0.695 → **0.723**, page hit@5 0.929 → **1.000**.
+  - Cross-encoder only: no change (0.532 → 0.523), since it already ignored references.
+  - Latency: no measurable cost.
+- **Known gaps:**
+  - Some author-year reference tails score 8–12 and stay searchable.
+  - A few flagged chunks are acknowledgments, or a conclusion that runs into "References".
+  - Flagged chunks can still appear as neighbours in context expansion.
+- **Lesson:** Fix junk at the source (ingest) rather than hoping a later stage, like the reranker, out-ranks it. And tune heuristics on real data samples, not on the averages alone.
+
+### 15. Reranking is slow on CPU (Step 5)
+- **Observation:** Median latency rises from about 95 ms to about 1,050 ms with 30 candidates, and to about 3.2 s with `max_per_paper` (50 candidates). The cross-encoder runs once per candidate.
+- **Decision:** `rerank=False` by default in `retrieve()`. Generation will turn it on. Loading the model takes about 5 s and happens on first use (`lru_cache`), so code that doesn't rerank never pays that cost.
+
 ---
 
 ## Tooling and environment
@@ -90,6 +125,16 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Risk:** Test fixtures call `delete_all()`.
 - **Guard:** `conftest.py` sets `PAPERPRO_TABLE=chunks_test` before `store.py` is imported, so tests use a separate table.
 - **Lesson:** Point tests at a separate table *before* any module that connects to the database is imported.
+
+### 16. `UnicodeEncodeError: 'charmap' codec` when printing chunks (Windows)
+- **Symptom:** Printing chunk text in a terminal script crashed on characters like `σ` or Chinese author names.
+- **Cause:** The Windows console defaults to the cp1252 encoding, which can't represent those characters. Jupyter isn't affected.
+- **Fix:** Run with `PYTHONIOENCODING=utf-8` (PowerShell: `$env:PYTHONIOENCODING="utf-8"`).
+
+### 17. Hugging Face "symlinks not supported" warning (Windows)
+- **Symptom:** A long `UserWarning` appeared the first time a model (the cross-encoder) was downloaded.
+- **Cause:** Windows blocks symlinks unless Developer Mode is on. The Hugging Face cache falls back to copying files, which only uses a bit more disk space.
+- **Fix:** Harmless. Silence it with `HF_HUB_DISABLE_SYMLINKS_WARNING=1`, or turn on Developer Mode.
 
 ---
 
