@@ -1,0 +1,71 @@
+{"question": "In fuzzy dark matter simulations, are the central soliton and the inner halo in thermal equilibrium?", "paper_ids": ["ce20e98122a9"], "field": "Astrophysics", "type": "detail", "pages": [["ce20e98122a9", 4]]}
+{"question": "How do non-canonical kinetic terms change the formation of oscillons after inflation ends?", "paper_ids": ["460bb29e2a63"], "field": "Astrophysics", "type": "topic"}
+{"question": "Can a neural network estimate the temperature and age of young stars from spectroscopic survey data?", "paper_ids": ["12800b1b7419"], "field": "Astrophysics", "type": "topic"}
+{"question": "What background of gravitational waves would be produced when primordial black holes form?", "paper_ids": ["be2df461d5a3"], "field": "Astrophysics", "type": "topic"}
+{"question": "How can adversarial examples be generated efficiently when model inputs are categorical instead of continuous?", "paper_ids": ["1e01cf8c0d75"], "field": "Computer Science", "type": "topic"}
+{"question": "How can the analytic hierarchy process rank which role to give a user in role-based access control?", "paper_ids": ["efd42f149cbc"], "field": "Computer Science", "type": "detail", "pages": [["efd42f149cbc", 3]]}
+{"question": "How can a visual navigation agent keep adapting to new environments at test time using meta-learning?", "paper_ids": ["a7f20fb85e60"], "field": "Computer Science", "type": "topic"}
+{"question": "Why is noise from Monte Carlo rendering well suited to training a denoiser without clean reference images?", "paper_ids": ["ee9455d92a86"], "field": "Computer Science", "type": "detail", "pages": [["ee9455d92a86", 2]]}
+{"question": "Why does ice expand on cooling, and how does replacing hydrogen with deuterium change this?", "paper_ids": ["1908a6540c1d"], "field": "Condensed Matter", "type": "topic"}
+{"question": "How many hidden states are actually needed to describe the measured dynamics of a quantum dot array?", "paper_ids": ["f1c6966051d2"], "field": "Condensed Matter", "type": "detail", "pages": [["f1c6966051d2", 2]]}
+{"question": "How can cutting a quantum anomalous Hall insulator coupled to a superconductor create localized Majorana modes?", "paper_ids": ["2428f9981fb8"], "field": "Condensed Matter", "type": "topic"}
+{"question": "How do quasiparticles in multi-Weyl semimetals tunnel through a potential barrier with an added vector potential?", "paper_ids": ["0abf8bfb5833"], "field": "Condensed Matter", "type": "topic"}
+{"question": "Does adopting social media help political candidates raise more campaign donations?", "paper_ids": ["9b2091437e35"], "field": "Economics", "type": "topic"}
+{"question": "Why do generators self-schedule in wholesale electricity markets and how could auction design discourage it?", "paper_ids": ["aa8dd9e3af21"], "field": "Economics", "type": "topic"}
+{"question": "Is the periodic loan payment a convex function of the interest rate, and why does that matter under uncertainty?", "paper_ids": ["1ff5e0ddb191"], "field": "Economics", "type": "detail", "pages": [["1ff5e0ddb191", 4]]}
+{"question": "How can a sample selection model be estimated when no credible excluded variable is available?", "paper_ids": ["0bd577483d0d"], "field": "Economics", "type": "detail", "pages": [["0bd577483d0d", 2]]}
+{"question": "How can contrastive learning classify bacteria from Raman spectra when few labelled samples exist?", "paper_ids": ["c002229af89f"], "field": "Electrical Engineering", "type": "topic"}
+{"question": "How can machine learning choose which transmit antennas to activate when the relay node is untrusted?", "paper_ids": ["62ef402b1232"], "field": "Electrical Engineering", "type": "topic"}
+{"question": "How was an ensemble of neural networks built to correct mistakes in ECG wave segmentation?", "paper_ids": ["1ff1efc1aba2"], "field": "Electrical Engineering", "type": "detail", "pages": [["1ff1efc1aba2", 4]]}
+{"question": "How can several noisy radar elevation models of a city be merged using total variation regularization?", "paper_ids": ["16087d9e69d6"], "field": "Electrical Engineering", "type": "topic"}
+{"question": "How many Cartier points can a genus 4 curve have, depending on its a-number and p-rank?", "paper_ids": ["cff298e149b0"], "field": "Mathematics", "type": "detail", "pages": [["cff298e149b0", 2]]}
+{"question": "How large is the biggest subtree that two independent random trees have in common?", "paper_ids": ["42f49d461a08"], "field": "Mathematics", "type": "topic"}
+{"question": "What is the characteristic polynomial of a uniform hyperpath and how is the Poisson formula for resultants used?", "paper_ids": ["229950b6a131"], "field": "Mathematics", "type": "detail", "pages": [["229950b6a131", 3]]}
+{"question": "Under what conditions is a generalized lexicographic product of graphs Hamiltonian?", "paper_ids": ["f8b6ddd3108e"], "field": "Mathematics", "type": "topic"}
+{"question": "How can geometric (Clifford) algebra be used to describe gravitational waves in anti-de Sitter space?", "paper_ids": ["aaebc05d0506"], "field": "Physics", "type": "topic"}
+{"question": "How can absorbing Markov chains be used to analyse the growth of copolymers?", "paper_ids": ["af1bec60e669"], "field": "Physics", "type": "detail", "pages": [["af1bec60e669", 3]]}
+{"question": "Can a transit system combining trains with on-demand feeder shuttles be more convenient than driving a private car?", "paper_ids": ["00ffc26b7914"], "field": "Physics", "type": "topic"}
+{"question": "How can a quantum emitter be deterministically positioned in a nanocavity that confines light below the diffraction limit?", "paper_ids": ["96c8d1437889"], "field": "Physics", "type": "topic"}
+{"question": "How can antibiotics targeting DHFR be designed so bacteria cannot easily evolve resistance?", "paper_ids": ["28dcdf7b2f9e"], "field": "Quantitative Biology", "type": "topic"}
+{"question": "Can small networks of quantum spins explain how the brain perceives the number of objects?", "paper_ids": ["279ea037f3ca"], "field": "Quantitative Biology", "type": "topic"}
+{"question": "How can Simpson's paradox mislead conclusions drawn from bulk, population-averaged protein measurements?", "paper_ids": ["698abf212f3c"], "field": "Quantitative Biology", "type": "detail", "pages": [["698abf212f3c", 2]]}
+{"question": "How can domain adaptation across multiple brain scales improve cross-subject EEG decoding?", "paper_ids": ["5c1f973bffff"], "field": "Quantitative Biology", "type": "topic"}
+{"question": "How can graph attention networks allocate weights in a large, time-varying stock portfolio?", "paper_ids": ["98db0e3488e5"], "field": "Quantitative Finance", "type": "topic"}
+{"question": "How often should an investor trade when facing transaction and cognitive costs, and how does fractal market structure matter?", "paper_ids": ["a41309fea2c0"], "field": "Quantitative Finance", "type": "detail", "pages": [["a41309fea2c0", 3]]}
+{"question": "What simple bounds exist on the utility lost to small proportional transaction costs?", "paper_ids": ["3479c2ba1ce7"], "field": "Quantitative Finance", "type": "topic"}
+{"question": "Which metrics are used to measure the success of backdoor attacks on financial prediction models?", "paper_ids": ["dc840f0de1ad"], "field": "Quantitative Finance", "type": "detail", "pages": [["dc840f0de1ad", 3]]}
+{"question": "How can latent asset pricing factors be estimated when only weak, noisy proxies are observed?", "paper_ids": ["ea6ab1efd346"], "field": "Statistics", "type": "topic"}
+{"question": "Is there a shared methodology that both scientific realists and anti-realists can accept for choosing theories?", "paper_ids": ["9ed203a89601"], "field": "Statistics", "type": "topic"}
+{"question": "What signal-to-noise ratio is required for exact clustering in a tensor block model, and is it computationally achievable?", "paper_ids": ["63fd19257473"], "field": "Statistics", "type": "detail", "pages": [["63fd19257473", 2]]}
+{"question": "How can knockoffs be combined with closed testing to bound the false discovery proportion?", "paper_ids": ["90eae6483c77"], "field": "Statistics", "type": "topic"}
+{"question": "What is a good recipe for sourdough bread?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "Who won the 2018 FIFA World Cup?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "How do I change a flat tire on a bicycle?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "What are the best tourist attractions in Rome?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "How should I train for my first marathon?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "What is the plot of Pride and Prejudice?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "How do I fix a leaking kitchen faucet?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "What is the capital of Australia?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
+{"question": "What is the measured mass of the Higgs boson at the LHC?", "paper_ids": [], "field": "Physics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How does CRISPR-Cas9 edit genes in human embryos?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What caused the 2008 global financial crisis?", "paper_ids": [], "field": "Economics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How do transformers handle very long context windows with sparse attention?", "paper_ids": [], "field": "Computer Science", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the proof of Fermat's Last Theorem?", "paper_ids": [], "field": "Mathematics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How effective are mRNA vaccines against COVID-19?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the role of mitochondria in cellular respiration?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How do self-driving cars detect pedestrians at night?", "paper_ids": [], "field": "Computer Science", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the Riemann hypothesis and why is it important?", "paper_ids": [], "field": "Mathematics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How does quantitative easing affect inflation?", "paper_ids": [], "field": "Economics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What are the health effects of intermittent fasting?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How do coral reefs respond to ocean acidification?", "paper_ids": [], "field": "Physics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the efficiency of perovskite solar cells?", "paper_ids": [], "field": "Condensed Matter", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "Is the soliton in fuzzy dark matter at the same temperature as the halo around it?", "paper_ids": ["ce20e98122a9"], "field": "Astrophysics", "type": "casual"}
+{"question": "can you train an image denoiser for rendering without clean images?", "paper_ids": ["ee9455d92a86"], "field": "Computer Science", "type": "casual"}
+{"question": "how do you fix errors when a neural net labels ECG waves", "paper_ids": ["1ff1efc1aba2"], "field": "Electrical Engineering", "type": "casual"}
+{"question": "do candidates who use twitter raise more money?", "paper_ids": ["9b2091437e35"], "field": "Economics", "type": "casual"}
+{"question": "can you figure out how old a young star is using machine learning", "paper_ids": ["12800b1b7419"], "field": "Astrophysics", "type": "casual"}
+{"question": "why does ice float / expand when it freezes", "paper_ids": ["1908a6540c1d"], "field": "Condensed Matter", "type": "casual"}
+{"question": "how much money do you lose from trading costs when rebalancing a portfolio", "paper_ids": ["3479c2ba1ce7", "a41309fea2c0"], "field": "Quantitative Finance", "type": "casual"}
+{"question": "making antibiotics that bacteria can't become resistant to", "paper_ids": ["28dcdf7b2f9e"], "field": "Quantitative Biology", "type": "casual"}
+{"question": "does your pupil get bigger when you think hard?", "paper_ids": ["f23e14823589"], "field": "Computer Science", "type": "casual"}
+{"question": "what's a good way to pick which antennas to turn on in MIMO", "paper_ids": ["62ef402b1232"], "field": "Electrical Engineering", "type": "casual"}

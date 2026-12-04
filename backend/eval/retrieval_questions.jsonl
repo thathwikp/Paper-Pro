@@ -46,9 +46,9 @@
 {"question": "What is the plot of Pride and Prejudice?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
 {"question": "How do I fix a leaking kitchen faucet?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
 {"question": "What is the capital of Australia?", "paper_ids": [], "field": null, "type": "unanswerable", "difficulty": "clear"}
-{"question": "What is the measured mass of the Higgs boson at the LHC?", "paper_ids": [], "field": "Physics", "type": "unanswerable", "difficulty": "near_miss"}
-{"question": "How does CRISPR-Cas9 edit genes in human embryos?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
-{"question": "What caused the 2008 global financial crisis?", "paper_ids": [], "field": "Economics", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the measured mass of the Higgs boson at the LHC?", "paper_ids": [], "field": "Physics", "type": "unanswerable", "difficulty": "covered_topic"}
+{"question": "How does CRISPR-Cas9 edit genes in human embryos?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "covered_topic"}
+{"question": "What caused the 2008 global financial crisis?", "paper_ids": [], "field": "Economics", "type": "unanswerable", "difficulty": "covered_topic"}
 {"question": "How do transformers handle very long context windows with sparse attention?", "paper_ids": [], "field": "Computer Science", "type": "unanswerable", "difficulty": "near_miss"}
 {"question": "What is the proof of Fermat's Last Theorem?", "paper_ids": [], "field": "Mathematics", "type": "unanswerable", "difficulty": "near_miss"}
 {"question": "How effective are mRNA vaccines against COVID-19?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
@@ -58,7 +58,7 @@
 {"question": "How does quantitative easing affect inflation?", "paper_ids": [], "field": "Economics", "type": "unanswerable", "difficulty": "near_miss"}
 {"question": "What are the health effects of intermittent fasting?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
 {"question": "How do coral reefs respond to ocean acidification?", "paper_ids": [], "field": "Physics", "type": "unanswerable", "difficulty": "near_miss"}
-{"question": "What is the efficiency of perovskite solar cells?", "paper_ids": [], "field": "Condensed Matter", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the efficiency of perovskite solar cells?", "paper_ids": [], "field": "Condensed Matter", "type": "unanswerable", "difficulty": "covered_topic"}
 {"question": "Is the soliton in fuzzy dark matter at the same temperature as the halo around it?", "paper_ids": ["ce20e98122a9"], "field": "Astrophysics", "type": "casual"}
 {"question": "can you train an image denoiser for rendering without clean images?", "paper_ids": ["ee9455d92a86"], "field": "Computer Science", "type": "casual"}
 {"question": "how do you fix errors when a neural net labels ECG waves", "paper_ids": ["1ff1efc1aba2"], "field": "Electrical Engineering", "type": "casual"}
@@ -69,3 +69,32 @@
 {"question": "making antibiotics that bacteria can't become resistant to", "paper_ids": ["28dcdf7b2f9e"], "field": "Quantitative Biology", "type": "casual"}
 {"question": "does your pupil get bigger when you think hard?", "paper_ids": ["f23e14823589"], "field": "Computer Science", "type": "casual"}
 {"question": "what's a good way to pick which antennas to turn on in MIMO", "paper_ids": ["62ef402b1232"], "field": "Electrical Engineering", "type": "casual"}
+{"question": "In the surrogate model for black hole echoes, how much overlap with the full solution do you get if you assume a constant separation between resonance peaks, compared with the corrected model?", "paper_ids": ["2cb7ce5dd297"], "field": "Astrophysics", "type": "detail", "pages": [["2cb7ce5dd297", 6], ["2cb7ce5dd297", 7]]}
+{"question": "How can the spatial density of the Nuker surface brightness model for galactic nuclei be written analytically using the Mellin transform?", "paper_ids": ["1376e0f84b1e"], "field": "Astrophysics", "type": "topic"}
+{"question": "What fraction of theoretical peak FLOPS did PaddlePaddle's adaptive distributed training sustain when training a 146-billion-parameter GPT model on 512 V100 GPUs?", "paper_ids": ["40cb7bd7d445"], "field": "Computer Science", "type": "detail", "pages": [["40cb7bd7d445", 3], ["40cb7bd7d445", 10]]}
+{"question": "How can a proximal gradient algorithm handle total variation or Laplacian regularization over a large graph by working on randomly selected simple paths?", "paper_ids": ["183f727ee673"], "field": "Computer Science", "type": "topic"}
+{"question": "Is there experimental evidence for a third-order term in the magnetic small-angle neutron scattering cross section of disordered ferromagnets?", "paper_ids": ["c34805c17a08"], "field": "Condensed Matter", "type": "topic"}
+{"question": "Why do fivefold twinned diamond nanowires show unusually high thermal conductivity, and what role does phonon hydrodynamics play?", "paper_ids": ["b1696328dd6c"], "field": "Condensed Matter", "type": "topic"}
+{"question": "Under what conditions do preferences estimated from a finite number of binary choice experiments converge to a unique true preference?", "paper_ids": ["a85f0b7c5c14"], "field": "Economics", "type": "detail", "pages": [["a85f0b7c5c14", 1], ["a85f0b7c5c14", 2]]}
+{"question": "How can bootstrap inference improve finite-sample performance for a partially linear binary choice model?", "paper_ids": ["1bae1b9241fb"], "field": "Economics", "type": "topic"}
+{"question": "By how much did the dynamic coherence-based ray tracing algorithm reduce computation time on complex urban vehicular scenes?", "paper_ids": ["8245a126696f"], "field": "Electrical Engineering", "type": "detail", "pages": [["8245a126696f", 1], ["8245a126696f", 5], ["8245a126696f", 6]]}
+{"question": "How can extreme value theory be used to control the tail of the age of information in ultra-reliable low-latency vehicular communications?", "paper_ids": ["f45796f1b7f1"], "field": "Electrical Engineering", "type": "topic"}
+{"question": "Under strong selection, which processes can approximate the Wright-Fisher diffusion instead of a Gaussian process?", "paper_ids": ["48b67541c637"], "field": "Mathematics", "type": "detail", "pages": [["48b67541c637", 1], ["48b67541c637", 10]]}
+{"question": "How can free entropy and random matrix models be used to prove amenable absorption results in free products of von Neumann algebras?", "paper_ids": ["e85b5672493d"], "field": "Mathematics", "type": "topic"}
+{"question": "How many spin-resolved Kirchhoff laws of thermal radiation hold for nonreciprocal planar media?", "paper_ids": ["77d2cfad3cc2"], "field": "Physics", "type": "detail", "pages": [["77d2cfad3cc2", 1], ["77d2cfad3cc2", 2]]}
+{"question": "What are the LHC constraints on Kaluza-Klein gauge bosons in a domain-wall Standard Model in a non-compact fifth dimension?", "paper_ids": ["5aed7cc9f724"], "field": "Physics", "type": "topic"}
+{"question": "Can HyperTraPS infer cancer progression pathways in which the 4q- alteration is acquired before 5q-, unlike Bayesian network approaches?", "paper_ids": ["5109a284a86c"], "field": "Quantitative Biology", "type": "detail", "pages": [["5109a284a86c", 11]]}
+{"question": "How does the length of EEG recordings affect the reliability of frequency-domain brain connectivity measures such as imaginary coherency and Granger causality?", "paper_ids": ["40f5c01dc968"], "field": "Quantitative Biology", "type": "topic"}
+{"question": "Which benchmark strategies for predicting the next event time were compared against the Hawkes model when forecasting Tether cryptocurrency returns from limit order book data?", "paper_ids": ["99ee6f9b4233"], "field": "Quantitative Finance", "type": "detail", "pages": [["99ee6f9b4233", 2]]}
+{"question": "How can robust expected utility maximization with random endowment be solved under nondominated model uncertainty without time-consistency assumptions?", "paper_ids": ["1b99932c8e3b"], "field": "Quantitative Finance", "type": "topic"}
+{"question": "On the Waveform data, which entropy approximation gave the best projection subspace for Gaussian mixture projection pursuit?", "paper_ids": ["8b3a93c3e6e1"], "field": "Statistics", "type": "detail", "pages": [["8b3a93c3e6e1", 15]]}
+{"question": "Can capsule networks be used for anomaly and novelty detection in high-dimensional, class-imbalanced datasets?", "paper_ids": ["5c762e4bd52f"], "field": "Statistics", "type": "topic"}
+{"question": "can thin diamond wires conduct heat better than normal diamond?", "paper_ids": ["b1696328dd6c"], "field": "Condensed Matter", "type": "casual"}
+{"question": "can you predict which way crypto prices go from the order book?", "paper_ids": ["99ee6f9b4233"], "field": "Quantitative Finance", "type": "casual"}
+{"question": "how do companies train huge language models across hundreds of GPUs?", "paper_ids": ["40cb7bd7d445"], "field": "Computer Science", "type": "casual"}
+{"question": "would gravitational waves echo if black holes didn't have a real horizon?", "paper_ids": ["2cb7ce5dd297"], "field": "Astrophysics", "type": "casual"}
+{"question": "can capsule nets spot weird data points?", "paper_ids": ["5c762e4bd52f"], "field": "Statistics", "type": "casual"}
+{"question": "How do lithium-ion battery anodes degrade during fast charging?", "paper_ids": [], "field": "Condensed Matter", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How do honeybees use the waggle dance to communicate where food is?", "paper_ids": [], "field": "Quantitative Biology", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "What is the time complexity of Dijkstra's shortest path algorithm?", "paper_ids": [], "field": "Computer Science", "type": "unanswerable", "difficulty": "near_miss"}
+{"question": "How do plate tectonics cause earthquakes along fault lines?", "paper_ids": [], "field": "Electrical Engineering", "type": "unanswerable", "difficulty": "near_miss"}

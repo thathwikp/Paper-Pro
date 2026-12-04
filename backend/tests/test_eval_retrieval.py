@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.scripts.eval_retrieval import first_correct_rank, load_questions, summarize
+from backend.scripts.eval_retrieval import QUESTION_SETS, first_correct_rank, load_questions, summarize
 
 
 def chunks(*paper_ids):
@@ -26,13 +26,25 @@ def test_summarize_hit_rates_and_mrr():
     assert summary["mrr"] == pytest.approx((1 + 0.5 + 0.2 + 0) / 4)
 
 
-def test_question_file_is_well_formed():
-    questions = load_questions()
+@pytest.mark.parametrize("question_set", sorted(QUESTION_SETS))
+def test_question_file_is_well_formed(question_set):
+    questions = load_questions(QUESTION_SETS[question_set])
     answerable = [q for q in questions if q["type"] != "unanswerable"]
     unanswerable = [q for q in questions if q["type"] == "unanswerable"]
     assert len(answerable) >= 30 and len(unanswerable) >= 10
+    assert len({q["question"] for q in questions}) == len(questions)  # no duplicates
     for item in answerable:
         assert item["question"] and item["paper_ids"] and item["type"] in {"detail", "topic", "casual"}
+        for paper_id, page in item.get("pages", []):
+            assert paper_id in item["paper_ids"] and page >= 1
     for item in unanswerable:
         # nothing in the library answers these, so there is no correct paper
-        assert item["question"] and item["paper_ids"] == [] and item["difficulty"] in {"clear", "near_miss"}
+        assert item["question"] and item["paper_ids"] == []
+        assert item["difficulty"] in {"clear", "near_miss", "covered_topic"}
+
+
+def test_v1_question_set_is_frozen():
+    # v1 must stay as it was, so runs labelled with it remain comparable
+    questions = load_questions(QUESTION_SETS["v1"])
+    assert sum(q["type"] in ("detail", "topic") for q in questions) == 40
+    assert not any(q.get("difficulty") == "covered_topic" for q in questions)

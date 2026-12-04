@@ -15,7 +15,14 @@
 # runs; an answerable question that gets no results counts as not found.
 #   reject_rate   share of unanswerable questions correctly given no results (higher is better),
 #                 also split into clearly off-topic ("clear") and same-field "near_miss" questions
+#   reject_covered_topic  "covered_topic" questions: the library has a related paper that doesn't answer
+#                 the specific question (e.g. a CRISPR paper, but not about human embryos). A passage-level
+#                 gate can't tell these apart, so they are reported separately and kept out of reject_rate
 #   false_reject  share of answerable questions wrongly given no results (lower is better)
+#
+# Question sets: retrieval_questions.jsonl is the current pool (v2: 60 answerable questions, covering
+# the 1,485-paper library). retrieval_questions_v1.jsonl is the original 40-question pool, kept unchanged
+# so old runs can be reproduced (--questions v1). Each run records its set in the question_set column
 import argparse
 import csv
 import json
@@ -25,7 +32,9 @@ from datetime import datetime
 from pathlib import Path
 
 EVAL_DIR = Path(__file__).resolve().parents[1] / "eval"
-QUESTIONS_PATH = EVAL_DIR / "retrieval_questions.jsonl"
+QUESTION_SETS = {"v2": EVAL_DIR / "retrieval_questions.jsonl", "v1": EVAL_DIR / "retrieval_questions_v1.jsonl"}
+CURRENT_QUESTION_SET = "v2"
+QUESTIONS_PATH = QUESTION_SETS[CURRENT_QUESTION_SET]
 RESULTS_PATH = EVAL_DIR / "results.csv"
 HIT_KS = (1, 3, 5, 10)
 
@@ -54,10 +63,12 @@ def print_row(name, summary, n):
     print(f"  {name:8} " + "  ".join(f"{metric} {value:.3f}" for metric, value in summary.items()) + f"  (n={n})")
 
 
-def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False, **retrieve_kwargs):
+def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False,
+             question_set=CURRENT_QUESTION_SET, **retrieve_kwargs):
     from backend.rag.retrieve import retrieve  # imported late: loads the embedding model
 
-    all_questions = load_questions()
+    all_questions = load_questions(QUESTION_SETS[question_set])
+    print(f"Question set {question_set} ({QUESTION_SETS[question_set].name})")
     questions = [q for q in all_questions if q["type"] in ("detail", "topic")]
     unanswerable = [q for q in all_questions if q["type"] == "unanswerable"]
     # Answerable questions phrased like a user would ("does your pupil get bigger when you think hard?").
@@ -115,7 +126,7 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
           f"avg context {statistics.mean(context_chars):.0f} chars/result")
 
     # Unanswerable questions: the right answer is no results at all
-    rejected = {"clear": [], "near_miss": []}
+    rejected = {"clear": [], "near_miss": [], "covered_topic": []}
     for item in unanswerable:
         results = run(item)
         rejected[item["difficulty"]].append(not results)
@@ -132,9 +143,15 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
         summary["reject_rate"] = statistics.mean(rejected["clear"] + rejected["near_miss"])
         summary["reject_clear"] = statistics.mean(rejected["clear"])
         summary["reject_near_miss"] = statistics.mean(rejected["near_miss"])
+        covered_note = ""
+        if rejected["covered_topic"]:
+            summary["reject_covered_topic"] = statistics.mean(rejected["covered_topic"])
+            covered_note = (f"; covered topic {summary['reject_covered_topic']:.0%} "
+                            f"of {len(rejected['covered_topic'])}, not in the rate")
         summary["false_reject"] = len(false_rejects) / len(questions)
-        print(f"Relevance gate: rejected {summary['reject_rate']:.0%} of {len(unanswerable)} unanswerable "
-              f"(clear {summary['reject_clear']:.0%}, near miss {summary['reject_near_miss']:.0%}); "
+        scored = len(rejected["clear"]) + len(rejected["near_miss"])
+        print(f"Relevance gate: rejected {summary['reject_rate']:.0%} of {scored} unanswerable "
+              f"(clear {summary['reject_clear']:.0%}, near miss {summary['reject_near_miss']:.0%}{covered_note}); "
               f"wrongly rejected {len(false_rejects)}/{len(questions)} answerable")
     if casual:
         summary["false_reject_casual"] = len(casual_rejects) / len(casual)
@@ -164,7 +181,8 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
     # Append to a CSV so every step's numbers can be compared later
     if save:
         append_result({
-            "timestamp": datetime.now().isoformat(timespec="seconds"), "label": label, "k": k,
+            "timestamp": datetime.now().isoformat(timespec="seconds"), "label": label,
+            "question_set": question_set, "k": k,
             "n": len(questions), **{name: f"{value:.3f}" for name, value in summary.items()},
             "median_ms": f"{statistics.median(latencies) * 1000:.0f}",
             "avg_context_chars": f"{statistics.mean(context_chars):.0f}",
@@ -214,8 +232,11 @@ if __name__ == "__main__":
     parser.add_argument("--min-rerank-score", type=float,
                         help="relevance gate on the best cross-encoder score, e.g. 0 (needs --rerank)")
     parser.add_argument("--no-save", action="store_true", help="don't append to results.csv")
+    parser.add_argument("--questions", choices=sorted(QUESTION_SETS), default=CURRENT_QUESTION_SET,
+                        help="question set: v2 (current, 60 answerable) or v1 (original 40)")
     args = parser.parse_args()
     evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field,
+             question_set=args.questions,
              max_per_paper=args.max_per_paper, expand_neighbors=args.expand,
              rerank=args.rerank, rerank_candidates=args.rerank_candidates,
              rerank_weight=args.rerank_weight, min_cosine=args.min_cosine, min_rerank_score=args.min_rerank_score)
