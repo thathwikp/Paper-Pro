@@ -163,6 +163,13 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Lesson:** Don't scrape arXiv from shared cloud IPs; run bulk downloads from your own machine. A batch job that swallows errors must still fail loudly when it achieves nothing.
 - **Unrelated:** `relation "supabase_migrations.schema_migrations" does not exist` in the Supabase logs comes from the dashboard looking for CLI migrations. This project doesn't use them, so it's harmless.
 
+### 20. Database over Supabase's free 0.5 GB after growing to 1,485 papers (2026-12-04)
+- **Symptom:** Supabase warned "Projects exceeding quota": 583 MB in the dashboard, against a 0.5 GB limit.
+- **Cause:** Embeddings, not text. 118,829 chunks × 384 float32 = 1.5 KB each, stored in the table/TOAST *and* again in the HNSW index (232 MB of the 557 MB `chunks` table).
+- **Fix:** Store embeddings as `halfvec(384)` (16-bit) with a `halfvec_cosine_ops` index (`backend/scripts/migrate_to_halfvec.py`; `store.py` and `schema.sql` updated). The database went from 569 MB to 387 MB and the index from 232 MB to 133 MB, with every paper kept. Eval: hit@1 0.90 → 0.95, MRR 0.917 → 0.968, so no loss; the small gain is probably from rebuilding the index in one go rather than inserting into it incrementally.
+- **Gotcha:** The first index build failed with `could not resize shared memory segment ... No space left on device` after `set maintenance_work_mem = '256MB'`. The free instance's shared memory is small. The default 32 MB with `max_parallel_maintenance_workers = 0` worked (~5.5 min). The column conversion and index drop share a transaction, so the failure only left the table without a vector index (search still worked, just slower) until the rebuild.
+- **Lesson:** Measure with `pg_total_relation_size` / `pg_relation_size` before deleting data. Deleting rows wouldn't have freed space without `VACUUM FULL` anyway.
+
 ---
 
 <!-- Template for new entries:

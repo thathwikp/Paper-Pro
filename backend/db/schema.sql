@@ -10,13 +10,13 @@ create table if not exists chunks (
   source    text not null,                  -- 'library' | 'upload'
   owner_id  text not null default 'public',
   content   text not null,
-  embedding vector(384) not null,           -- all-MiniLM-L6-v2, normalized
+  embedding halfvec(384) not null,          -- all-MiniLM-L6-v2, normalized
   metadata  jsonb not null default '{}'     -- arxiv_id, field, category, year, ...
 );
 
 create index if not exists chunks_paper_id_idx on chunks (paper_id);
 create index if not exists chunks_owner_idx on chunks (owner_id);
-create index if not exists chunks_embedding_idx on chunks using hnsw (embedding vector_cosine_ops);
+create index if not exists chunks_embedding_idx on chunks using hnsw (embedding halfvec_cosine_ops);
 
 -- No policies on purpose: blocks access through Supabase's public REST API (anon key).
 -- The backend connects as the postgres role, which bypasses RLS.

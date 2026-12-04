@@ -19,6 +19,10 @@ DATABASE_URL = os.environ.get("PAPERPRO_DATABASE_URL")
 TABLE_NAME = os.environ.get("PAPERPRO_TABLE", "chunks")
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 EMBEDDING_DIM = 384
+# Embeddings are stored as halfvec (16-bit floats): half the size of vector (32-bit) in both the table and
+# the HNSW index, which keeps the database under Supabase's free 0.5 GB (569 MB -> 387 MB for 1,485 papers).
+# Retrieval eval didn't drop (hit@1 0.90 -> 0.95, likely from the freshly rebuilt index, not the precision)
+# Migrate an older vector table with backend/scripts/migrate_to_halfvec.py
 
 # Metadata keys stored in their own columns; everything else goes into the jsonb `metadata` column
 COLUMN_KEYS = ("paper_id", "title", "page", "source", "owner_id")
@@ -86,12 +90,12 @@ def _ensure_schema():
             "create table if not exists {table} ("
             " id text primary key, paper_id text not null, title text, page int,"
             " source text not null, owner_id text not null default 'public',"
-            " content text not null, embedding vector({dim}) not null,"
+            " content text not null, embedding halfvec({dim}) not null,"
             " metadata jsonb not null default '{{}}'::jsonb)"
         ).format(table=_table, dim=sql.Literal(EMBEDDING_DIM)),
         sql.SQL("create index if not exists {i} on {table} (paper_id)").format(i=index("paper_id_idx"), table=_table),
         sql.SQL("create index if not exists {i} on {table} (owner_id)").format(i=index("owner_idx"), table=_table),
-        sql.SQL("create index if not exists {i} on {table} using hnsw (embedding vector_cosine_ops)").format(
+        sql.SQL("create index if not exists {i} on {table} using hnsw (embedding halfvec_cosine_ops)").format(
             i=index("embedding_idx"), table=_table),
         sql.SQL("alter table {table} enable row level security").format(table=_table),
     ]
@@ -152,7 +156,7 @@ def add_chunks(ids, texts, metadatas, embeddings):
         ))
     query = sql.SQL(
         "insert into {table} (id, paper_id, title, page, source, owner_id, content, embedding, metadata) "
-        "values (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s) on conflict (id) do nothing"
+        "values (%s, %s, %s, %s, %s, %s, %s, %s::halfvec, %s) on conflict (id) do nothing"
     ).format(table=_table)
     conn = get_connection()
     with conn.transaction(), conn.cursor() as cursor:
@@ -252,7 +256,7 @@ def query_chunks(query_embedding, n_results=5, owner_ids=("public",), fields=Non
     # the outer query re-sorts the k rows exactly. "materialized" stops Postgres merging the two
     query = sql.SQL(
         "with nearest as materialized ("
-        " select {cols}, embedding <=> %s::vector as distance from {table} {where}"
+        " select {cols}, embedding <=> %s::halfvec as distance from {table} {where}"
         " order by distance limit %s"
         ") select * from nearest order by distance"
     ).format(cols=_SELECT_COLUMNS, table=_table, where=where)
