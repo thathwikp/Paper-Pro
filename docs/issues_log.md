@@ -156,6 +156,13 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Fix:** Added `--target-per-cell N` top-up mode. It counts stored papers per (field, year), fetches only the shortfall, skips arXiv IDs already in the DB before downloading, and retries short groups nearer the top of the results. It runs headless through `.github/workflows/top_up_library.yml`.
 - **Lesson:** The local `data/pdfs` folder (338 PDFs) is not the source of truth. Supabase held 322 papers, because some downloads were never ingested (no text, or failures). Measure the corpus with `corpus_stats` or the DB, not with the PDF folder. There are 33 categories, so 5 per cell is 165 per year and 1,485 for 2017–2025.
 
+### 19. Top-up on GitHub Actions added only 25 of 1,163 papers (2026-12-03)
+- **Symptom:** The Actions run took 2h 43m, reported success, and added 25 papers (all Astrophysics). The log showed 882 `Page request resulted in HTTP 429` errors, and the GitHub log viewer struggled to load the job.
+- **Cause:** arXiv rate-limits (HTTP 429) GitHub's shared runner IPs: other jobs on the same IPs use up the quota. The `arxiv` client retries only 3 times, 3 s apart. The top-up caught each failure, moved on to the next search, and exited 0, so the job looked green. The same searches worked from a home network.
+- **Fix:** `search_with_backoff` waits 60 s / 180 s / 600 s on 429/503 before giving up on a search. After 5 searches in a row fail, the run stops with exit code 1, and it also exits 1 if nothing was added. Searches now request only the results they need (`page_size`), not 100.
+- **Lesson:** Don't scrape arXiv from shared cloud IPs; run bulk downloads from your own machine. A batch job that swallows errors must still fail loudly when it achieves nothing.
+- **Unrelated:** `relation "supabase_migrations.schema_migrations" does not exist` in the Supabase logs comes from the dashboard looking for CLI migrations. This project doesn't use them, so it's harmless.
+
 ---
 
 <!-- Template for new entries:

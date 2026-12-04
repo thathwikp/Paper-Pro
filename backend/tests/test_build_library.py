@@ -102,3 +102,36 @@ def test_download_papers_skips_known_ids(monkeypatch, tmp_path):
 
     assert [p["arxiv_id"] for p in papers] == ["2001.00003", "2001.00004"]
     assert len(downloaded) == 2  # skipped IDs were never downloaded
+
+
+def test_search_with_backoff_waits_out_rate_limit():
+    import arxiv
+
+    calls, waits = [], []
+
+    def flaky_search(**kwargs):
+        calls.append(kwargs)
+        if len(calls) < 3:
+            raise arxiv.HTTPError("https://export.arxiv.org/api/query", 0, 429)
+        return ["paper"]
+
+    result = build_library.search_with_backoff(flaky_search, waits=(1, 2, 3), sleep=waits.append, query="q")
+    assert result == ["paper"]
+    assert waits == [1, 2]
+    assert calls[0] == {"query": "q"}
+
+
+def test_search_with_backoff_gives_up_and_passes_other_errors():
+    import arxiv
+
+    def always_429(**kwargs):
+        raise arxiv.HTTPError("u", 0, 429)
+
+    with pytest.raises(build_library.RateLimitedError):
+        build_library.search_with_backoff(always_429, waits=(1,), sleep=lambda s: None)
+
+    def not_found(**kwargs):
+        raise arxiv.HTTPError("u", 0, 400)
+
+    with pytest.raises(arxiv.HTTPError):  # not a rate limit: no waiting
+        build_library.search_with_backoff(not_found, waits=(1,), sleep=lambda s: pytest.fail("slept"))

@@ -3,6 +3,7 @@
 # Top up to an even N papers per (category, year): python -m backend.rag.build_library --target-per-cell 5 [--dry-run]
 import argparse
 import random
+import time
 from collections import Counter
 
 import arxiv
@@ -24,6 +25,12 @@ YEARS = list(range(2017, 2026))  # 2017-2025
 PAPERS_PER_CELL = 2     # Papers per (category, year) pair
 MAX_RANDOM_OFFSET = 200
 TOP_UP_PASSES = 3        # Rounds per (field, year) before giving up on a shortfall
+# arXiv answers HTTP 429 (Too Many Requests) when it throttles a client. Wait this long (seconds) before
+# each retry, then give up on that search
+RATE_LIMIT_WAITS = (60, 180, 600)
+# Stop the whole run (exit code 1) after this many searches in a row fail even after waiting. Retrying for
+# hours while blocked adds nothing, as happened on GitHub Actions, where arXiv rate-limits the shared IPs
+MAX_CONSECUTIVE_SEARCH_FAILURES = 5
 
 
 # List every (field, category, year) cell to sample from
@@ -78,6 +85,39 @@ def group_deficits(existing_counts, target, years=YEARS):
     }
 
 
+class RateLimitedError(RuntimeError):
+    pass
+
+
+# Run one arXiv search, waiting out HTTP 429/503 responses instead of failing at once
+def search_with_backoff(search, waits=RATE_LIMIT_WAITS, sleep=time.sleep, **kwargs):
+    for wait in (*waits, None):
+        try:
+            return search(**kwargs)
+        except arxiv.HTTPError as error:
+            if error.status not in (429, 503):
+                raise
+            if wait is None:
+                raise RateLimitedError(f"arXiv is still rate-limiting (HTTP {error.status}) after retries") from error
+            print(f"arXiv rate limit (HTTP {error.status}); waiting {wait}s before retrying")
+            sleep(wait)
+
+
+def _print_top_up_summary(added, failures, short, count_chunks):
+    print("\n--- Summary ---")
+    per_year = Counter()
+    for (field, year), count in added.items():
+        per_year[year] += count
+    for year in sorted(per_year):
+        print(f"{year}  +{per_year[year]}")
+    print(f"Papers added: {sum(added.values())}, failures: {len(failures)}")
+    if short:
+        print("Groups still short (re-run the same command to try again):")
+        for (field, year), missing in sorted(short.items()):
+            print(f"  {year}  {field:25} -{missing}")
+    print(f"Chunks in database: {count_chunks()}")
+
+
 def top_up_library(years=YEARS, target=PAPERS_PER_CELL, dry_run=False, seed=0):
     from backend.rag.store import count_chunks, count_library_papers, library_arxiv_ids
 
@@ -97,6 +137,7 @@ def top_up_library(years=YEARS, target=PAPERS_PER_CELL, dry_run=False, seed=0):
     added = Counter()
     short = {}
     failures = []
+    consecutive_failures = 0
 
     for group_number, ((field, year), deficit) in enumerate(sorted(groups.items()), start=1):
         print(f"\n[{group_number}/{len(groups)}] {field} / {year}: need {deficit}")
@@ -113,8 +154,9 @@ def top_up_library(years=YEARS, target=PAPERS_PER_CELL, dry_run=False, seed=0):
                 max_offset = MAX_RANDOM_OFFSET // (10 ** attempt)
                 offset = 0 if attempt == TOP_UP_PASSES - 1 or max_offset <= 1 else rng.randrange(max_offset)
                 try:
-                    papers = download_papers(
-                        make_query(category, year),
+                    papers = search_with_backoff(
+                        download_papers,
+                        query=make_query(category, year),
                         max_results=quota,
                         offset=offset,
                         sort_by=arxiv.SortCriterion.SubmittedDate,
@@ -123,7 +165,14 @@ def top_up_library(years=YEARS, target=PAPERS_PER_CELL, dry_run=False, seed=0):
                 except Exception as error:
                     print(f"Search failed for {category}: {error}")
                     failures.append((category, year, str(error)))
+                    consecutive_failures += 1
+                    if consecutive_failures >= MAX_CONSECUTIVE_SEARCH_FAILURES:
+                        print(f"\nStopping: {consecutive_failures} searches in a row failed. arXiv is probably "
+                              "blocking this machine; try again later or from another network.")
+                        _print_top_up_summary(added, failures, short, count_chunks)
+                        raise SystemExit(1)
                     continue
+                consecutive_failures = 0
                 if not papers and offset == 0:
                     exhausted.append(category)  # nothing new left in this category for this year
 
@@ -144,18 +193,7 @@ def top_up_library(years=YEARS, target=PAPERS_PER_CELL, dry_run=False, seed=0):
             short[(field, year)] = remaining
             print(f"Still {remaining} short for {field} / {year}")
 
-    print("\n--- Summary ---")
-    per_year = Counter()
-    for (field, year), count in added.items():
-        per_year[year] += count
-    for year in sorted(per_year):
-        print(f"{year}  +{per_year[year]}")
-    print(f"Papers added: {sum(added.values())}, failures: {len(failures)}")
-    if short:
-        print("Groups still short (re-run the same command to try again):")
-        for (field, year), missing in sorted(short.items()):
-            print(f"  {year}  {field:25} -{missing}")
-    print(f"Chunks in database: {count_chunks()}")
+    _print_top_up_summary(added, failures, short, count_chunks)
 
 
 def build_library(years=YEARS, per_cell=PAPERS_PER_CELL, limit=None, dry_run=False, seed=0):

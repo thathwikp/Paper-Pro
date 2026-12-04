@@ -33,8 +33,9 @@ def fetch_pdf(url):
 # results so it can still return up to max_results new papers
 def download_papers(query, max_results=5, offset=0, sort_by=arxiv.SortCriterion.Relevance, skip_ids=None):
     PDF_DIR.mkdir(parents=True, exist_ok=True)
-    client = arxiv.Client(delay_seconds=DOWNLOAD_DELAY_SECONDS)
     window = max_results * 3 if skip_ids else max_results
+    # Ask only for the window we need (the default page is 100 results), so each request is small
+    client = arxiv.Client(page_size=max(1, min(100, window)), delay_seconds=DOWNLOAD_DELAY_SECONDS)
     # In arxiv 4.x max_results counts from the start of the results, not from the offset
     search = arxiv.Search(query=query, max_results=offset + window, sort_by=sort_by)
 
