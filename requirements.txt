@@ -1,4 +1,6 @@
 arxiv
+bcrypt
+google-genai
 langchain-text-splitters
 numpy
 pgvector
@@ -8,3 +10,4 @@ pytest
 python-dotenv
 requests
 sentence-transformers
+streamlit
