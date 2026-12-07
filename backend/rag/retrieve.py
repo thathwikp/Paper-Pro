@@ -17,14 +17,16 @@ from dataclasses import dataclass, field
 from backend.rag.rerank import RERANK_WEIGHT, rerank as rerank_chunks
 from backend.rag.store import embed_texts, get_chunks_by_ids, query_chunks
 
-# When diversifying, fetch this many times k candidates so there are enough left after the cap.
-# Papers contribute many similar chunks: on the eval set the top 20 candidates held only ~2.4
-# distinct papers and the top 40 ~5.1, while the top 100 held ~14.6. 4x was too few for a cap to work
-CANDIDATE_MULTIPLIER = 10
-
-# When reranking, the cross-encoder re-scores this many dense-search candidates. More candidates
-# give it more chances to find the right passage, but cost ~35 ms each on CPU
-RERANK_CANDIDATES = 30
+# When reranking or diversifying, fetch this many dense-search candidates, whatever k is (or k itself
+# if k is larger). The cross-encoder scores all of them (~35 ms each on CPU) and the cap chooses from them.
+# Fixed rather than a multiple of k (it used to be 10 x k) because two steps compute over the whole pool:
+# the relevance gate takes the BEST cross-encoder score in it, and the blend standardises scores by its
+# mean and spread. With a pool that grew with k, the "sources per answer" setting changed which questions
+# were rejected and how the top results were ordered (docs/issues_log.md #27).
+# Why 50: papers contribute many similar chunks, so small pools hold few papers (top 20: ~2.4, top 40:
+# ~5.1). A 50-pool holds ~11 papers on average, enough for the cap at the app's default k=5. At k=10 the
+# cap backfills more often than it did with 100 candidates (17 vs 2 of 75 questions; 6.1 vs 6.9 papers)
+CANDIDATE_POOL = 50
 
 # Relevance gates (Step 6). Applied to the BEST candidate only: if it falls short, the question is
 # treated as not covered by the library and retrieve() returns []. They are not per-chunk cut-offs:
@@ -181,25 +183,22 @@ def _expand_context(chunks, window):
 #   max_per_paper     at most this many chunks per paper (None = no cap)
 #   expand_neighbors  attach this many neighbouring chunks on each side as .context (0 = off)
 #   rerank            re-order candidates with the cross-encoder before choosing the top k
-#   rerank_candidates how many dense-search candidates the cross-encoder scores
+#   candidate_pool    dense-search candidates to rerank / choose from (at least k)
 #   rerank_weight     share of the new order from the cross-encoder (1.0 = cross-encoder only)
 # Relevance gates (None = off). If the best candidate scores below the threshold, return []:
 #   min_cosine        best cosine similarity, e.g. MIN_COSINE
 #   min_rerank_score  best cross-encoder score, e.g. MIN_RERANK_SCORE (needs rerank=True)
 #   With both set, the question is kept if EITHER threshold is met (rejected only when both fail)
 def retrieve(question, k=5, *, fields=None, year_range=None, paper_ids=None, owner_ids=("public",),
-             max_per_paper=None, expand_neighbors=0, rerank=False, rerank_candidates=RERANK_CANDIDATES,
+             max_per_paper=None, expand_neighbors=0, rerank=False, candidate_pool=CANDIDATE_POOL,
              rerank_weight=RERANK_WEIGHT, include_references=False, min_cosine=None, min_rerank_score=None):
     if min_rerank_score is not None and not rerank:
         raise ValueError("min_rerank_score needs rerank=True (there are no cross-encoder scores otherwise)")
 
-    # Over-fetch when some candidates will be skipped (diversity) or re-ordered (rerank)
+    # Over-fetch when some candidates will be skipped (diversity) or re-ordered (rerank).
+    # Plain dense search just takes the top k: a bigger pool would return exactly the same k
     diversify = max_per_paper is not None or expand_neighbors > 0
-    fetch_k = k
-    if diversify:
-        fetch_k = max(fetch_k, k * CANDIDATE_MULTIPLIER)
-    if rerank:
-        fetch_k = max(fetch_k, rerank_candidates)
+    fetch_k = max(k, candidate_pool) if (diversify or rerank) else k
 
     question_vector = embed_texts([question])[0]
     rows = query_chunks(

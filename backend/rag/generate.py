@@ -32,7 +32,10 @@ from backend.rag.store import get_chunks_by_ids
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 HISTORY_TURNS = 6  # earlier messages sent with each question (3 question/answer pairs)
 REWRITE_TURNS = 4  # earlier messages the follow-up rewrite sees
-REWRITE_ANSWER_CHARS = 600  # earlier answers are cut to this length for the rewrite; its topic is near the start
+# Older answers are cut to this length for the rewrite (their topic is near the start). The LATEST answer is
+# always sent whole: follow-ups like "explain the second point" refer to its structure, and with a 600-char cut
+# the rewrite never saw the second bullet (it started at char 831) and picked the first one instead
+REWRITE_ANSWER_CHARS = 600
 MAX_SOURCES = 10  # carried + new sources sent to the LLM
 # Slots always left for new search results in a follow-up. Without this, carried sources piled up turn after
 # turn (5 -> 8 -> 10) until a new aspect such as limitations got no new papers at all
@@ -73,9 +76,11 @@ def build_system_prompt(prefs=None):
 
 def _conversation_text(history):
     lines = []
-    for message in list(history)[-REWRITE_TURNS:]:
+    recent = list(history)[-REWRITE_TURNS:]
+    latest_answer = max((i for i, m in enumerate(recent) if m["role"] == "assistant"), default=None)
+    for i, message in enumerate(recent):
         content = message["content"]
-        if message["role"] == "assistant" and len(content) > REWRITE_ANSWER_CHARS:
+        if message["role"] == "assistant" and i != latest_answer and len(content) > REWRITE_ANSWER_CHARS:
             content = content[:REWRITE_ANSWER_CHARS] + " ..."
         lines.append(f"{message['role']}: {content}")
     return "\n".join(lines)

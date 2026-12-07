@@ -42,6 +42,7 @@ notebooks/retrieval.ipynb
 
 # --- Logs ---
 *.log
+docs/
 
 # --- Node / frontend ---
 node_modules/

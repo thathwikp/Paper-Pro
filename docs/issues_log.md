@@ -105,7 +105,7 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Observation:** Median latency rises from about 95 ms to about 1,050 ms with 30 candidates, and to about 3.2 s with `max_per_paper` (50 candidates). The cross-encoder runs once per candidate.
 - **Decision:** `rerank=False` by default in `retrieve()`. Generation will turn it on. Loading the model takes about 5 s and happens on first use (`lru_cache`), so code that doesn't rerank never pays that cost.
 
-### 18. A relevance gate tuned on the eval questions rejected real users' wording (Step 6)
+### 18b. A relevance gate tuned on the eval questions rejected real users' wording (Step 6)
 - **Symptom:** A cross-encoder gate at score ≥ 0 looked ideal on the eval set. It rejected 95% of 21 unanswerable questions, and every answerable question's best chunk scored ≥ +1.28. But on 10 casual rewrites of answerable questions ("does your pupil get bigger when you think hard?"), it wrongly said "not found" for 4. Three of those already had the right paper ranked first.
 - **Cause:**
   - The eval questions were written while reading the papers, so they reuse each paper's vocabulary and score unrealistically high.
@@ -118,6 +118,35 @@ Format: **Symptom → Cause → Fix → Lesson**
   - The gate is **question-level** (it looks at the best candidate), not a per-chunk cut-off. One labelled answer passage scores −0.09, and a per-chunk cut would delete it.
   - Wrongly rejecting an answerable question can't be undone, while accepting an off-topic one can be caught at generation. So the gate leans lenient.
 - **Lesson:** An eval set written by the person who built the system flatters it. Test with questions phrased the way real users ask. Also weigh which kind of mistake is worse before picking a threshold.
+
+### 27. The app's results change with the "number of sources" setting (2026-12-07, fixed)
+- **Symptom:** The full app config (blend 0.3, cap 2, ±1 expansion, gate) gave different results at k=10 than at k=5. This wasn't just more results, but a different top 5 and a different gate decision:
+
+  | | Page hit@5 | Page MRR | Unanswerable rejected |
+  |---|---|---|---|
+  | k=5 (app default) | 0.870 | 0.750 | 90% |
+  | k=10 | 0.783 | 0.717 | 86% |
+
+  At k=10, page hit@10 is also 0.783, so the extra 5 results never added a correct page.
+- **Cause:** With the cap on, `retrieve()` fetches `10 × k` candidates (50 at k=5, 100 at k=10), and two later steps depend on that pool:
+  1. **Gate:** it uses the best cross-encoder score in the pool, so a bigger pool means more chances of one lucky match. "What is the time complexity of Dijkstra's algorithm?" was rejected at k=5 (best −0.15 over 50) but answered at k=10: candidate **#99** by cosine, from a path-planning paper, scored +0.64.
+  2. **Blend:** the z-scores use the pool's mean and spread, so 50 extra weak candidates change every chunk's blended score and can reorder the top.
+  - Also: with the cap at 2, a paper never contributes more than 2 chunks while other papers remain. If the labelled page isn't among its paper's top 2, raising k can't find it.
+- **Fix:** `retrieve()` now fetches a fixed `CANDIDATE_POOL = 50` (or k, if larger) whenever it reranks or caps, instead of `10 × k`. Plain dense search still fetches just k.
+  - **Results:** k=10 now gives the same top-5 metrics as k=5: page hit@5 0.783 → 0.870, page MRR 0.717 → 0.750, gate 86% → 90%. Latency dropped from 3.4 s to 1.8 s.
+  - The k=5 run is identical to before (its pool was already 50), which confirms nothing else changed.
+  - **Cost at k=10:** paper hit@1 0.983 → 0.967 (one topic question moved from rank 1 to 2). It also gives a little less diversity: with 2 chunks per paper, 10 results need 5 papers, and the cap had to backfill in 17/75 questions (2/75 with 100 candidates), with 6.1 vs 6.9 distinct papers among the 10 results.
+  - **Cost at k=3:** reranks 50 instead of 30 (about +0.7 s).
+- **Lesson:** Settings that size the candidate pool also change scores computed *over* the pool (maximum, mean, spread). Run the eval with the exact settings the app uses.
+
+### 28. "Explain the second point" explained the first point (2026-12-07, fixed)
+- **Symptom:** In the recorded RL-in-robotics test (report handoff, turn 3), "Explain the second point in more detail" was rewritten to "...for **automating walking and movement**?", which is the *first* bullet. The second bullet was "Mastering Object Manipulation". The handoff doc had recorded this turn as a success.
+- **Cause:** `_conversation_text` cut every earlier answer to `REWRITE_ANSWER_CHARS = 600` before the follow-up rewrite saw it. The turn-2 answer was 1,407 chars: the first bullet started at char 502, the second at **831**, so the rewrite model only ever saw one bullet and guessed.
+- **Fix:** The **latest** answer is now sent in full; older answers are still cut to 600 chars. That's fine for cost: even a Detailed answer is about 1,100 tokens.
+  - Live check on the recorded conversation: the old version rewrote it to "...automating walking and movement?". The new version returned "How do robots use reinforcement learning for **mastering object manipulation**?" twice.
+  - Test: `test_rewrite_sees_the_whole_latest_answer_but_cuts_older_ones`.
+- **Also seen:** Gemini returned `503 UNAVAILABLE` ("high demand") during the check. It's temporary and server-side; the app's fallback search covers it.
+- **Lesson:** Truncation that's safe for *topic* ("the topic is near the start") isn't safe for *structure* references like "the second point" or "the last example". Also, check that a recorded "success" actually did the right thing, not just something plausible.
 
 ---
 
@@ -169,6 +198,45 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Fix:** Store embeddings as `halfvec(384)` (16-bit) with a `halfvec_cosine_ops` index (`backend/scripts/migrate_to_halfvec.py`; `store.py` and `schema.sql` updated). The database went from 569 MB to 387 MB and the index from 232 MB to 133 MB, with every paper kept. Eval: hit@1 0.90 → 0.95, MRR 0.917 → 0.968, so no loss; the small gain is probably from rebuilding the index in one go rather than inserting into it incrementally.
 - **Gotcha:** The first index build failed with `could not resize shared memory segment ... No space left on device` after `set maintenance_work_mem = '256MB'`. The free instance's shared memory is small. The default 32 MB with `max_parallel_maintenance_workers = 0` worked (~5.5 min). The column conversion and index drop share a transaction, so the failure only left the table without a vector index (search still worked, just slower) until the rebuild.
 - **Lesson:** Measure with `pg_total_relation_size` / `pg_relation_size` before deleting data. Deleting rows wouldn't have freed space without `VACUUM FULL` anyway.
+
+### 21. Streamlit crash: `st.session_state['prefs']` is read-only (2026-12-06)
+- **Symptom:** Right after logging in, the app crashed with `StreamlitValueAssignmentNotAllowedError: st.session_state['prefs'] is read-only`.
+- **Cause:** The preferences form was created with `st.form("prefs")`. A form's key is registered in `st.session_state`, so it took the same key the app uses to hold the user's preferences (`state.prefs`).
+- **Fix:** Renamed the form to `st.form("prefs_form")`.
+- **Lesson:** Widget and form keys share one namespace with `st.session_state`. Give them names that can't match a state variable. Streamlit's `AppTest` caught this before a manual run did.
+
+### 22. Gemini calls failed: 404 for `gemini-2.5-flash`, then 400 INVALID_ARGUMENT (2026-12-06)
+- **Symptom:** The first live answer failed with `404 NOT_FOUND: models/gemini-2.5-flash is no longer available to new users`. After switching to `gemini-3.5-flash-lite`, it failed with `400 INVALID_ARGUMENT` and no other details.
+- **Cause:** Google stops offering older models to new API keys, even though `models.list()` still lists them. The 400 came from `ThinkingConfig(thinking_budget=0)`, the Gemini 2.5 way to turn thinking off. Gemini 3.x expects `thinking_level` instead.
+- **Fix:** The default model is now `gemini-3.5-flash-lite` (overridable with `GEMINI_MODEL` in `.env`), and thinking is set with `ThinkingConfig(thinking_level="minimal")`.
+- **Lesson:** Keep the model name in config, not code. When an API returns a bare 400, strip the request down to the minimum and add options back one at a time.
+- **Also:** `.env` had the key under a typo (`GMEINI_API_KEY`), so the app would have reported the key as missing.
+
+### 23. `AttributeError: module 'backend.rag.generate' has no attribute 'AUDIENCES'` in the running app (2026-12-06)
+- **Symptom:** After the answer-style preferences were added, the already running Streamlit app crashed in `answer_style_panel`. The file on disk did define `AUDIENCES`, and all tests passed.
+- **Cause:** The server still had the old `generate` module in memory. Streamlit only reloads changed modules inside the script's folder (`frontend/`), and `load_backend()` is wrapped in `@st.cache_resource`, which kept returning the old module object.
+- **Fix:** Restart the server (`Ctrl+C`, then `streamlit run frontend/app.py`).
+- **Lesson:** After editing anything in `backend/`, restart Streamlit. Edits to `frontend/app.py` alone are picked up on rerun.
+
+### 24. "Answer length" setting barely changed the answers (2026-12-06)
+- **Symptom:** Detailed answers were hardly longer than Standard ones. Measured on two questions: Detailed came out at 238-382 words against a 400-600 target, and once at 328 words vs 300 for Standard.
+- **Cause:** The length was a bare word count ("aim for about 400-600 words") at the end of the system prompt, about 1,800 words of sources before the question. Flash-Lite models lean short, the "answer ONLY from the sources" rule makes them cautious, and the model pays most attention to the instruction closest to the question. In an existing chat it also tends to copy the length of earlier answers.
+- **Fix:** (1) Each length now prescribes a structure, not just a count. Brief is 2-4 sentences with no lists. Detailed has a heading per aspect, covers every relevant source's method, findings and limitations, and compares the sources. (2) A one-line length reminder is appended right after the question. Result: Direct answers went to 61-65 / 200-212 / 701-791 words for Brief / Standard / Detailed, and Feynman to 115 / 290 / 1,050-1,070.
+- **Lesson:** Describe the form an answer should take, not only its size, and put the instruction that matters most next to the question.
+
+### 25. Follow-up questions failed or drifted off-topic (2026-12-06)
+- **Symptom:** In a chat about RL in robotics, "Explain the second point in more detail" returned "not covered", and "What are the limitations?" was answered from unrelated papers (vehicle routing, threat modeling). Each follow-up also got a new set of sources, so [2] in one answer wasn't [2] in the next.
+- **Cause:** Retrieval only saw the follow-up text. "The second point" matches nothing, and "limitations" alone matches any paper's limitations section. The earlier fallback (retry with the previous question added) only ran when the first search found nothing, so a vague follow-up that matched the wrong papers was never retried.
+- **Fix:** (1) With chat history, a Gemini call (few-shot prompt, JSON output) rewrites the message into a standalone question and flags whether it's a follow-up. (2) For follow-ups, the previous answer's sources are reloaded by chunk id (now saved in each citation) and kept first with the same [n] numbers, with 3 slots left for new results. (3) If the rewrite call fails, it falls back to searching the previous question plus the follow-up. All four turns now answer on-topic, and a new topic in the same chat is detected and starts fresh.
+- **Gotcha:** At first, carried sources piled up (5 → 8 → 10) until a new aspect like limitations got no new papers. Fixed by capping carried sources at `MAX_SOURCES - NEW_SOURCE_SLOTS`.
+- **Lesson:** Retrieval needs a standalone query. Resolve references against the conversation before searching, not after.
+
+### 26. Carried-over sources showed a cosine of 5.3 (2026-12-06)
+- **Symptom:** In the report test runs, sources kept from the previous answer had no cross-encoder score and "cosine" values like 5.278, which is impossible for a cosine similarity.
+- **Cause:** Each saved citation stored one `score`: the cross-encoder score when reranking was on, otherwise the cosine. `previous_sources` restored that single value as the cosine. Only the displayed scores were wrong; which sources were used, their order and the answers were unaffected.
+- **Fix:** Citations now save `cosine` and `rerank_score` separately, and `previous_sources` restores both. `score` is kept only as a fallback for answers saved earlier. A test checks that both survive the round trip.
+- **Also from the same runs:** one follow-up rewrite failed silently (most likely a free-tier rate limit during a burst of ~25 calls), and the fallback handled it. The error message is now kept (`PreparedAnswer.rewrite_error`) and shown in the prompt inspector.
+- **Lesson:** Don't store a field whose meaning depends on a setting. Save each quantity under its own name.
 
 ---
 

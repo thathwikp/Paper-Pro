@@ -1,6 +1,6 @@
 # Measures retrieval quality on a fixed set of questions with known answer papers
 # Usage (from project root): python -m backend.scripts.eval_retrieval [--k 10] [--label baseline] [--show-misses]
-#                             [--filter-by-field] [--max-per-paper N] [--expand N] [--rerank [--rerank-candidates N] [--rerank-weight W]]
+#                             [--filter-by-field] [--max-per-paper N] [--expand N] [--rerank [--rerank-weight W]] [--candidate-pool N]
 #
 # Metrics (paper-level: a question counts as answered if ANY chunk from a correct paper is retrieved):
 #   hit@k  share of questions whose correct paper appears in the top k results
@@ -191,7 +191,10 @@ def evaluate(k=10, label="", show_misses=False, save=True, filter_by_field=False
             "max_per_paper": retrieve_kwargs.get("max_per_paper"),
             "expand": retrieve_kwargs.get("expand_neighbors", 0),
             "rerank": retrieve_kwargs.get("rerank", False),
-            "rerank_candidates": retrieve_kwargs["rerank_candidates"] if retrieve_kwargs.get("rerank") else "",
+            # candidates fetched for reranking / the cap (older rows used rerank_candidates or 10 x k instead)
+            "candidate_pool": (retrieve_kwargs["candidate_pool"]
+                               if retrieve_kwargs.get("rerank") or retrieve_kwargs.get("max_per_paper") is not None
+                               or retrieve_kwargs.get("expand_neighbors", 0) > 0 else ""),
             "rerank_weight": retrieve_kwargs["rerank_weight"] if retrieve_kwargs.get("rerank") else "",
             "min_cosine": "" if retrieve_kwargs.get("min_cosine") is None else retrieve_kwargs["min_cosine"],
             "min_rerank_score": ("" if retrieve_kwargs.get("min_rerank_score") is None
@@ -225,7 +228,8 @@ if __name__ == "__main__":
     parser.add_argument("--max-per-paper", type=int, help="at most N chunks per paper (default: no cap)")
     parser.add_argument("--expand", type=int, default=0, help="attach N neighbouring chunks on each side")
     parser.add_argument("--rerank", action="store_true", help="re-order candidates with the cross-encoder")
-    parser.add_argument("--rerank-candidates", type=int, default=30, help="candidates the cross-encoder scores")
+    parser.add_argument("--candidate-pool", type=int, default=50,
+                        help="dense-search candidates to rerank / choose from when reranking or capping")
     parser.add_argument("--rerank-weight", type=float, default=0.3,
                         help="share of the order from the cross-encoder (1.0 = cross-encoder only)")
     parser.add_argument("--min-cosine", type=float, help="relevance gate on the best cosine, e.g. 0.5")
@@ -238,5 +242,5 @@ if __name__ == "__main__":
     evaluate(args.k, args.label, args.show_misses, save=not args.no_save, filter_by_field=args.filter_by_field,
              question_set=args.questions,
              max_per_paper=args.max_per_paper, expand_neighbors=args.expand,
-             rerank=args.rerank, rerank_candidates=args.rerank_candidates,
+             rerank=args.rerank, candidate_pool=args.candidate_pool,
              rerank_weight=args.rerank_weight, min_cosine=args.min_cosine, min_rerank_score=args.min_rerank_score)

@@ -119,6 +119,24 @@ def test_answer_skips_llm_when_library_does_not_cover_question(monkeypatch):
     assert generate.answer("best pizza in Philly") == (generate.NOT_COVERED, [])
 
 
+def test_rewrite_sees_the_whole_latest_answer_but_cuts_older_ones():
+    # Shaped like the recorded RL-in-robotics test: the second bullet starts well past 600 characters
+    intro = "Reinforcement learning lets a robot learn by trial and error. " * 9
+    latest = (intro + "\n\n* **Automating Walking and Movement:** robots learn to walk.\n"
+              "* **Mastering Object Manipulation:** robots learn to grasp objects.\n")
+    older = "An older answer about something else. " * 30
+    history = [
+        {"role": "user", "content": "first question"}, {"role": "assistant", "content": older},
+        {"role": "user", "content": "How is RL used in robotics?"}, {"role": "assistant", "content": latest},
+    ]
+    assert latest.index("Mastering Object Manipulation") > generate.REWRITE_ANSWER_CHARS
+
+    text = generate._conversation_text(history)
+
+    assert "Mastering Object Manipulation" in text  # "the second point" is visible to the rewrite
+    assert older not in text and older[:generate.REWRITE_ANSWER_CHARS] + " ..." in text
+
+
 def test_rewrite_prompt_has_few_shot_examples_and_the_conversation():
     from backend.prompts.templates import REWRITE_EXAMPLES, rewrite_prompt
     prompt = rewrite_prompt("user: How do transformers work?", "what are its limitations?")

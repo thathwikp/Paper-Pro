@@ -224,6 +224,23 @@ def test_rerank_gate_needs_rerank():
         retrieve("How do stars ignite?", min_rerank_score=0.0)
 
 
+def test_candidate_pool_does_not_grow_with_k(monkeypatch):
+    from backend.rag import retrieve as retrieve_module
+
+    requested = []
+    real_query = retrieve_module.query_chunks
+    monkeypatch.setattr(retrieve_module, "query_chunks",
+                        lambda *args, **kwargs: requested.append(kwargs["n_results"]) or real_query(*args, **kwargs))
+
+    for k in (3, 5, 10):
+        retrieve("How do stars ignite?", k=k, rerank=True, max_per_paper=2, expand_neighbors=1)
+    retrieve("How do stars ignite?", k=80, max_per_paper=2)  # k above the pool: fetch k
+    retrieve("How do stars ignite?", k=3)  # plain dense search: no over-fetching
+
+    pool = retrieve_module.CANDIDATE_POOL
+    assert requested == [pool, pool, pool, 80, 3]
+
+
 def test_rerank_combines_with_filters():
     results = retrieve("How do stars ignite?", k=3, rerank=True, fields=["Economics"])
     assert [r.paper_id for r in results] == ["bonds"]
