@@ -238,6 +238,13 @@ Format: **Symptom → Cause → Fix → Lesson**
 - **Also from the same runs:** one follow-up rewrite failed silently (most likely a free-tier rate limit during a burst of ~25 calls), and the fallback handled it. The error message is now kept (`PreparedAnswer.rewrite_error`) and shown in the prompt inspector.
 - **Lesson:** Don't store a field whose meaning depends on a setting. Save each quantity under its own name.
 
+### 27. User uploads: duplicate PDFs were owned by the first uploader, and filters hid untagged uploads (2026-12-07)
+- **Symptom (found while adding paper uploads, before release):** (1) If two users uploaded the same PDF, or a user uploaded a paper already in the library, the second upload printed "already in database" and did nothing. That user could never search it, because the stored chunks belonged to the other owner. (2) An upload with no field or year vanished from search as soon as the user picked a field or narrowed the year slider.
+- **Cause:** (1) `paper_id` was a hash of the file bytes alone, and the duplicate check and the chunk IDs (`on conflict do nothing`) were shared across all owners. (2) `_filter_clause` required `metadata->>'field' = any(...)`, which is false (NULL) when the key is missing.
+- **Fix:** (1) Uploads hash `owner_id + bytes`; library papers still hash the bytes alone, so existing IDs didn't change. Adding by arXiv ID first checks whether the shared library already has the paper and says so instead of storing a copy. (2) The field and year conditions let `source = 'upload'` chunks through when the key is missing. Tagged uploads are filtered like any other paper.
+- **Also:** the arXiv ID regex first rejected `arxiv.org/pdf/2412.01208v2.pdf`, because its lookahead refused a following `.`. It now only refuses `.<digit>`.
+- **Lesson:** A content hash identifies the file, not who it belongs to. In a multi-user store, put the owner in the key.
+
 ---
 
 <!-- Template for new entries:

@@ -167,8 +167,8 @@ def test_citation_summary_has_links_and_no_chunk_text():
     summary = generate.citation_summary([make_chunk(1, rerank_score=2.345), make_chunk(2, arxiv_id=None)])
     assert summary[0] == {
         "number": 1, "chunk_id": "paper1_0", "title": "Paper 1", "page": 1, "arxiv_id": "1706.03762",
-        "url": "https://arxiv.org/abs/1706.03762", "field": "Computer Science", "year": 2017, "score": 2.345,
-        "cosine": 0.8, "rerank_score": 2.345, "carried": False,
+        "url": "https://arxiv.org/abs/1706.03762", "uploaded": False, "field": "Computer Science", "year": 2017,
+        "score": 2.345, "cosine": 0.8, "rerank_score": 2.345, "carried": False,
     }
     assert summary[1]["url"] is None and summary[1]["score"] == 0.8
     assert "content" not in summary[0] and "context" not in summary[0]

@@ -252,6 +252,7 @@ def citation_summary(chunks, carried=0):
             "page": chunk.page,
             "arxiv_id": arxiv_id,
             "url": f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else None,
+            "uploaded": chunk.metadata.get("source") == "upload",  # one of the user's own papers (backend/rag/uploads.py)
             "field": chunk.metadata.get("field"),
             "year": chunk.metadata.get("year"),
             "score": round(chunk.rerank_score if chunk.rerank_score is not None else chunk.score, 3),

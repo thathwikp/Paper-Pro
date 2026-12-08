@@ -224,8 +224,14 @@ def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None,
     if owner_ids is not None:
         conditions.append(sql.SQL("owner_id = any(%s)"))
         params.append(list(owner_ids))
+    # A user's upload may have no field or year (they answered "not sure"). It passes that filter instead of
+    # disappearing from search as soon as the user narrows the fields or years
+    def unless_unknown_upload(key, condition):
+        return sql.SQL("(({condition}) or (source = 'upload' and not metadata ? {key}))").format(
+            condition=condition, key=sql.Literal(key))
+
     if fields is not None:
-        conditions.append(sql.SQL("metadata->>'field' = any(%s)"))
+        conditions.append(unless_unknown_upload("field", sql.SQL("metadata->>'field' = any(%s)")))
         params.append(list(fields))
     if paper_ids is not None:
         conditions.append(sql.SQL("paper_id = any(%s)"))
@@ -233,12 +239,15 @@ def _filter_clause(owner_ids=None, fields=None, year_range=None, paper_ids=None,
     if year_range is not None:
         # Inclusive (start, end); either side may be None for an open range
         start, end = year_range
+        bounds = []
         if start is not None:
-            conditions.append(sql.SQL("(metadata->>'year')::int >= %s"))
+            bounds.append(sql.SQL("(metadata->>'year')::int >= %s"))
             params.append(start)
         if end is not None:
-            conditions.append(sql.SQL("(metadata->>'year')::int <= %s"))
+            bounds.append(sql.SQL("(metadata->>'year')::int <= %s"))
             params.append(end)
+        if bounds:
+            conditions.append(unless_unknown_upload("year", sql.SQL(" and ").join(bounds)))
     if not conditions:
         return sql.SQL(""), params
     return sql.SQL("where ") + sql.SQL(" and ").join(conditions), params
@@ -262,6 +271,40 @@ def query_chunks(query_embedding, n_results=5, owner_ids=("public",), fields=Non
     ).format(cols=_SELECT_COLUMNS, table=_table, where=where)
     params = [vector, *filter_params, n_results]
     return [_row_to_dict(row) for row in get_connection().execute(query, params).fetchall()]
+
+
+# --- User uploads ----------------------------------------------------------------------------
+
+# One row per paper a user has added: {paper_id, title, chunks, arxiv_id, field, year}, sorted by title
+@_retry_on_disconnect
+def list_uploads(owner_id):
+    query = sql.SQL(
+        "select paper_id, min(title), count(*), (array_agg(metadata))[1] from {table}"
+        " where owner_id = %s and source = 'upload' group by paper_id order by min(title)"
+    ).format(table=_table)
+    return [
+        {"paper_id": paper_id, "title": title, "chunks": chunks, "arxiv_id": metadata.get("arxiv_id"),
+         "field": metadata.get("field"), "year": metadata.get("year")}
+        for paper_id, title, chunks, metadata in get_connection().execute(query, (owner_id,)).fetchall()
+    ]
+
+
+# Delete one of a user's uploads. The owner check stops a user deleting library papers or someone else's
+@_retry_on_disconnect
+def delete_upload(paper_id, owner_id):
+    query = sql.SQL("delete from {table} where paper_id = %s and owner_id = %s and source = 'upload'").format(
+        table=_table)
+    return get_connection().execute(query, (paper_id, owner_id)).rowcount > 0
+
+
+# Title of a paper with this arXiv ID that one of these owners can already search, or None
+@_retry_on_disconnect
+def find_arxiv_paper(arxiv_id, owner_ids):
+    query = sql.SQL(
+        "select title, owner_id from {table} where metadata->>'arxiv_id' = %s and owner_id = any(%s) limit 1"
+    ).format(table=_table)
+    row = get_connection().execute(query, (arxiv_id, list(owner_ids))).fetchone()
+    return None if row is None else {"title": row[0], "owner_id": row[1]}
 
 
 @_retry_on_disconnect

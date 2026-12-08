@@ -42,6 +42,13 @@ def test_make_paper_id_is_deterministic_and_content_based(tmp_path):
     assert ingest.make_paper_id(a_copy) != ingest.make_paper_id(b)
 
 
+def test_upload_paper_id_depends_on_owner(tmp_path):
+    pdf = make_pdf(tmp_path / "a.pdf", [long_text("cats")])
+
+    assert ingest.make_paper_id(pdf, "public") == ingest.make_paper_id(pdf)  # library IDs unchanged
+    assert ingest.make_paper_id(pdf, "u1") not in (ingest.make_paper_id(pdf), ingest.make_paper_id(pdf, "u2"))
+
+
 def test_extract_page_chunks_sizes_and_page_numbers(tmp_path):
     pdf = make_pdf(tmp_path / "two.pdf", [long_text("cats"), long_text("dogs")])
     chunks = ingest.extract_page_chunks(pdf)

@@ -77,10 +77,14 @@ def is_reference_chunk(text, threshold=REFERENCE_SCORE_THRESHOLD):
     return reference_score(text) >= threshold
 
 
-# Create ID from the PDF's contents
-def make_paper_id(pdf_path):
+# Create ID from the PDF's contents. A user's upload also hashes the owner: otherwise a second user uploading the
+# same PDF would be "already ingested" under the first user's owner_id, and could never search it.
+# Library papers (owner "public") hash the bytes alone, so their existing IDs don't change
+def make_paper_id(pdf_path, owner_id="public"):
     with open(pdf_path, "rb") as pdf_file:
         file_bytes = pdf_file.read()
+    if owner_id != "public":
+        file_bytes = f"{owner_id}\0".encode() + file_bytes
     full_hash = hashlib.sha256(file_bytes).hexdigest()
     return full_hash[:12]
 
@@ -109,7 +113,7 @@ def extract_page_chunks(pdf_path):
 
 # Ingest one PDF into the collection. Source is "library" or "upload"
 def ingest_pdf(pdf_path, title, source="library", owner_id="public", extra_metadata=None):
-    paper_id = make_paper_id(pdf_path)
+    paper_id = make_paper_id(pdf_path, owner_id)
 
     if is_already_ingested(paper_id):
         print(f"Skipping '{title}' (already in database)")

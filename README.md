@@ -11,6 +11,7 @@ A personalized research assistant that answers questions about scholarly papers,
 - **Personalized answers:** each user's **Answer style** (audience education level, explanation style, answer length) is written into the system prompt.
 - **Search & model settings:** fields, publication years, number of sources, cross-encoder reranking and LLM temperature.
 - **Follow-up refinement:** ask "make it simpler" or "explain the second point in more detail". The app rewrites the follow-up into a standalone question for search and keeps the previous answer's sources with the same [n] numbers.
+- **Add your own papers:** in the sidebar's **📚 Add & manage papers** panel, add a paper by arXiv ID or link (title, year and field come from arXiv) or upload a PDF and enter its title, field and year. Added papers are private to you and searched along with the library. Limits: 20 papers per user, 25 MB and 150 pages per PDF ([backend/rag/uploads.py](backend/rag/uploads.py)).
 - **Accounts:** sign up and log in; chats and preferences are saved per user and reload on the next login.
 - **Prompt inspector:** a panel on the right, opened with **🔍 Show prompt**, shows each turn's follow-up rewrite, retrieval result, full system and user prompts, and token counts (estimated and as counted by Gemini).
 
@@ -62,7 +63,7 @@ The paper library is already embedded in Supabase, so you don't need to run `bui
 frontend/app.py            Streamlit app (UI)
 backend/app/accounts.py    users, login, preferences, saved chats
 backend/prompts/           prompt templates (system, user, follow-up rewrite with few-shot examples)
-backend/rag/               RAG pipeline: ingest, store, retrieve, rerank, generate, build_library
+backend/rag/               RAG pipeline: ingest, store, retrieve, rerank, generate, build_library, uploads
 backend/db/schema.sql      database schema
 backend/eval/              retrieval evaluation questions and results
 backend/scripts/           maintenance and evaluation scripts

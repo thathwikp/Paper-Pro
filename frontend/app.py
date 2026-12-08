@@ -1,6 +1,7 @@
 # Paper Pro web app: log in, chat with the paper library, and keep chats and preferences per user
 # Run from the project root:  streamlit run frontend/app.py
 import sys
+from datetime import date
 from pathlib import Path
 
 import streamlit as st
@@ -16,14 +17,14 @@ st.set_page_config(page_title="Paper Pro", page_icon="📄", layout="wide")
 @st.cache_resource(show_spinner="Loading models and connecting to the paper library...")
 def load_backend():
     from backend.app import accounts
-    from backend.rag import generate
+    from backend.rag import generate, uploads
     from backend.rag.build_library import CATEGORIES
     from backend.rag.rerank import _get_model
     _get_model()  # load the cross-encoder now rather than on the first question
-    return accounts, generate, list(CATEGORIES)
+    return accounts, generate, uploads, list(CATEGORIES)
 
 
-accounts, generate, FIELDS = load_backend()
+accounts, generate, uploads, FIELDS = load_backend()
 state = st.session_state
 
 
@@ -67,7 +68,7 @@ def start_session(user):
 
 
 def log_out():
-    for key in ("user", "prefs", "conversation_id", "prompt_log", "show_inspector"):
+    for key in ("user", "prefs", "conversation_id", "prompt_log", "show_inspector", "paper_notice", "upload_key"):
         state.pop(key, None)
 
 
@@ -98,9 +99,108 @@ def sidebar(user_id):
                     state.conversation_id = None
                 st.rerun()
 
+        st.subheader("Your papers")
+        my_papers_panel(user_id)
+
         st.subheader("Preferences")
         answer_style_panel(user_id)
         search_settings_panel(user_id)
+
+
+# --- Your papers -----------------------------------------------------------------------------
+# Users add papers by arXiv ID (metadata comes from arXiv) or as a PDF (they enter the title, field and year).
+# Added papers are private to the user and searched together with the library (see backend/rag/uploads.py)
+
+NOT_SURE_FIELD = "Other / not sure"
+
+
+# Remember a message to show after st.rerun(), which clears everything drawn in this run
+def notify(kind, message):
+    state.paper_notice = (kind, message)
+
+
+def _added(title):
+    notify("success", f"Added **{title}**. Your questions now search it too.")
+    state.upload_key = state.get("upload_key", 0) + 1  # a new key empties the file uploader
+    st.rerun()
+
+
+def add_by_arxiv(user_id):
+    with st.form("add_arxiv_form"):
+        text = st.text_input("arXiv ID or link", placeholder="e.g. 1706.03762")
+        if not st.form_submit_button("Add paper", type="primary", use_container_width=True):
+            return
+    try:
+        with st.spinner("Downloading from arXiv and indexing..."):
+            result = uploads.add_arxiv_paper(text, user_id)
+    except uploads.UploadError as error:
+        st.error(str(error))
+        return
+    if result["status"] == "in_library":
+        st.info(f"**{result['title']}** is already in the shared library, so your questions already search it.")
+    else:
+        _added(result["title"])
+
+
+def add_by_pdf(user_id):
+    pdf = st.file_uploader("PDF of the paper", type="pdf", key=f"pdf_upload_{state.get('upload_key', 0)}",
+                           help=f"Up to {uploads.MAX_FILE_MB} MB and {uploads.MAX_PAGES} pages, with selectable "
+                                "text (scanned images can't be read).")
+    if pdf is None:
+        return
+    data = pdf.getvalue()
+    # Keyed by the file so a new upload gets a freshly prefilled form
+    with st.form(f"add_pdf_form_{pdf.file_id}"):
+        title = st.text_input("Title", value=uploads.suggest_title(data, pdf.name))
+        field = st.selectbox("Field", FIELDS + [NOT_SURE_FIELD], index=None, placeholder="Choose a field")
+        year = st.number_input("Publication year", min_value=1900, max_value=date.today().year, value=None,
+                               step=1, placeholder="e.g. 2021")
+        year_unknown = st.checkbox("I don't know the year")
+        if not st.form_submit_button("Add paper", type="primary", use_container_width=True):
+            return
+    if field is None:
+        st.error("Choose a field, or pick \"Other / not sure\".")
+        return
+    if year is None and not year_unknown:
+        st.error("Enter the publication year, or tick \"I don't know the year\".")
+        return
+    try:
+        with st.spinner("Reading and indexing the PDF..."):
+            uploads.add_pdf(data, title, user_id, field=None if field == NOT_SURE_FIELD else field,
+                            year=None if year_unknown else year)
+    except uploads.UploadError as error:
+        st.error(str(error))
+        return
+    _added(title.strip())
+
+
+def my_papers_panel(user_id):
+    papers = uploads.list_uploads(user_id)
+    # Kept open after an add or delete so the confirmation is visible (the count in the label changes, which
+    # would otherwise redraw the expander closed)
+    with st.expander(f"📚 Add & manage papers ({len(papers)}/{uploads.MAX_UPLOADS_PER_USER})",
+                     expanded="paper_notice" in state):
+        if "paper_notice" in state:
+            kind, message = state.pop("paper_notice")
+            getattr(st, kind)(message)
+        st.caption("Papers you add are private to you and searched along with the library.")
+        method = st.radio("Add by", ["arXiv ID", "PDF file"], horizontal=True, key="add_method")
+        if method == "arXiv ID":
+            add_by_arxiv(user_id)
+        else:
+            add_by_pdf(user_id)
+
+        if papers:
+            st.markdown("**Your papers**")
+        for paper in papers:
+            text_col, delete_col = st.columns([5, 1])
+            url = f"https://arxiv.org/abs/{paper['arxiv_id']}" if paper["arxiv_id"] else None
+            details = " · ".join(str(x) for x in (paper["field"], paper["year"]) if x) or "no field or year"
+            text_col.markdown((f"[{paper['title']}]({url})" if url else paper["title"]) + f"  \n_{details}_")
+            if delete_col.button("🗑", key=f"delete_paper_{paper['paper_id']}", help="Remove this paper"):
+                uploads.delete_upload(paper["paper_id"], user_id)
+                notify("info", f"Removed **{paper['title']}**.")
+                st.rerun()
 
 
 # Merge the changed settings into the user's preferences and save them. Each panel saves only its own keys
@@ -165,6 +265,8 @@ def show_sources(citations):
         for c in citations:
             title = f"[{c['title']}]({c['url']})" if c.get("url") else c["title"]
             details = " · ".join(str(x) for x in (c.get("field"), c.get("year")) if x)
+            if c.get("uploaded"):
+                details = " · ".join(x for x in ("📄 your paper", details) if x)
             if c.get("carried"):
                 details += " · kept from the previous answer"
             st.markdown(f"**[{c['number']}]** {title}, p. {c['page']}" + (f"  \n_{details}_" if details else ""))
